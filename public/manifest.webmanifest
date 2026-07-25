@@ -1,6 +1,6 @@
 {
-  "name": "GameZone Manager",
-  "short_name": "GameZone",
+  "name": "Sniper PlayStation",
+  "short_name": "Sniper PS",
   "description": "Venue management: menu, devices, tournaments, statistics and attendance.",
   "start_url": "/",
   "display": "standalone",

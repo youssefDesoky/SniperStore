@@ -69,13 +69,13 @@ export default function LoginPage() {
             <div className="absolute inset-0 rounded-3xl bg-primary/20 blur-xl" />
             <img
               src="/icon.svg"
-              alt="GameZone"
+              alt="Sniper PlayStation"
               className="relative h-20 w-20 rounded-3xl shadow-lg shadow-primary/20"
             />
           </div>
           <div>
             <h1 className="text-2xl font-bold tracking-tight">
-              GameZone Manager
+              Sniper PlayStation
             </h1>
             <p className="mt-1 text-sm text-muted-foreground">
               Employee sign in

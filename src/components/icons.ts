@@ -31,6 +31,7 @@ export {
   Receipt,
   ShoppingCart,
   Square,
+  Tag,
   Timer,
   Trash2,
   Trophy,

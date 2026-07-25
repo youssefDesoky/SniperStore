@@ -14,6 +14,7 @@ import PageHeader from '@/components/PageHeader';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
   Dialog,
   DialogContent,
@@ -30,8 +31,8 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { fmtMoney } from '@/lib/format';
-import type { MenuItem, MenuCategory } from '@/types';
-import { Plus, Pencil, Trash2, ShoppingCart, Package, FolderPlus } from '@/components/icons';
+import type { MenuItem, MenuItemSize, MenuCategory } from '@/types';
+import { Plus, Pencil, Trash2, ShoppingCart, Package, FolderPlus, Tag } from '@/components/icons';
 
 const emptyForm = {
   name: '',
@@ -40,6 +41,11 @@ const emptyForm = {
   additionalCosts: '',
   sellingPrice: '',
   stock: '',
+  hasSizes: false,
+  sizes: [
+    { name: '', sellingPrice: '', purchasePrice: '', additionalCosts: '' },
+    { name: '', sellingPrice: '', purchasePrice: '', additionalCosts: '' },
+  ] as { name: string; sellingPrice: string; purchasePrice: string; additionalCosts: string }[],
 };
 
 export default function MenuPage() {
@@ -52,6 +58,7 @@ export default function MenuPage() {
   const [form, setForm] = useState(emptyForm);
 
   const [saleItem, setSaleItem] = useState<MenuItem | null>(null);
+  const [saleSize, setSaleSize] = useState<string | null>(null);
   const [saleQty, setSaleQty] = useState(1);
   const [filter, setFilter] = useState('All');
 
@@ -84,20 +91,43 @@ export default function MenuPage() {
       additionalCosts: String(item.additionalCosts),
       sellingPrice: String(item.sellingPrice),
       stock: String(item.stock),
+      hasSizes: item.hasSizes ?? false,
+      sizes: item.sizes?.length
+        ? item.sizes.map((s) => ({
+            name: s.name,
+            sellingPrice: String(s.sellingPrice),
+            purchasePrice: String(s.purchasePrice),
+            additionalCosts: String(s.additionalCosts),
+          }))
+        : [
+            { name: '', sellingPrice: '', purchasePrice: '', additionalCosts: '' },
+            { name: '', sellingPrice: '', purchasePrice: '', additionalCosts: '' },
+          ],
     });
     setFormOpen(true);
   };
 
   const save = async () => {
     if (!db || !form.name.trim()) return;
+    const sizes: MenuItemSize[] = form.hasSizes
+      ? form.sizes
+          .filter((s) => s.name.trim())
+          .map((s) => ({
+            name: s.name.trim(),
+            sellingPrice: Number(s.sellingPrice) || 0,
+            purchasePrice: Number(s.purchasePrice) || 0,
+            additionalCosts: Number(s.additionalCosts) || 0,
+          }))
+      : [];
     const payload = {
       name: form.name.trim(),
-      // Categories are free-text: typing a new name creates the category.
       category: form.category.trim() || 'General',
       purchasePrice: Number(form.purchasePrice) || 0,
       additionalCosts: Number(form.additionalCosts) || 0,
       sellingPrice: Number(form.sellingPrice) || 0,
       stock: Math.max(0, Math.floor(Number(form.stock) || 0)),
+      hasSizes: form.hasSizes,
+      sizes,
     };
     if (editing) {
       await updateDoc(doc(db, 'menuItems', editing.id), payload);
@@ -148,10 +178,28 @@ export default function MenuPage() {
     setConfirmItem(null);
   };
 
-  /** Immediate checkout without a device — one transaction logs the sale and decrements stock. */
+  /** Resolve the selling price / cost for a given item + optional size. */
+  const resolvePricing = (
+    item: MenuItem,
+    sizeName: string | null,
+  ) => {
+    if (sizeName && item.hasSizes) {
+      const size = item.sizes.find((s) => s.name === sizeName);
+      if (size) return size;
+    }
+    return {
+      name: item.name,
+      sellingPrice: item.sellingPrice,
+      purchasePrice: item.purchasePrice,
+      additionalCosts: item.additionalCosts,
+    };
+  };
+
+  /** Immediate checkout without a device — at selling price. */
   const directSale = async () => {
     if (!db || !saleItem || !shift) return;
     const qty = Math.max(1, Math.min(saleQty, saleItem.stock));
+    const pricing = resolvePricing(saleItem, saleSize);
     await runTransaction(db, async (tx) => {
       const ref = doc(db!, 'menuItems', saleItem.id);
       const snap = await tx.get(ref);
@@ -161,17 +209,80 @@ export default function MenuPage() {
       tx.set(doc(collection(db!, 'sales')), {
         itemId: saleItem.id,
         name: saleItem.name,
+        sizeName: saleSize,
         qty,
-        sellingPrice: saleItem.sellingPrice,
-        purchasePrice: saleItem.purchasePrice,
-        additionalCosts: saleItem.additionalCosts,
+        sellingPrice: pricing.sellingPrice,
+        purchasePrice: pricing.purchasePrice,
+        additionalCosts: pricing.additionalCosts,
         shiftId: shift.id,
         soldAt: Date.now(),
       });
     });
     setSaleItem(null);
+    setSaleSize(null);
     setSaleQty(1);
   };
+
+  /** Sell at cost — no profit, price = purchasePrice + additionalCosts. */
+  const directSaleAtCost = async () => {
+    if (!db || !saleItem || !shift) return;
+    const qty = Math.max(1, Math.min(saleQty, saleItem.stock));
+    const pricing = resolvePricing(saleItem, saleSize);
+    const costPrice = pricing.purchasePrice + pricing.additionalCosts;
+    await runTransaction(db, async (tx) => {
+      const ref = doc(db!, 'menuItems', saleItem.id);
+      const snap = await tx.get(ref);
+      const current = (snap.data()?.stock ?? 0) as number;
+      if (current < qty) throw new Error('Not enough stock.');
+      tx.update(ref, { stock: current - qty });
+      tx.set(doc(collection(db!, 'sales')), {
+        itemId: saleItem.id,
+        name: saleItem.name,
+        sizeName: saleSize,
+        qty,
+        sellingPrice: costPrice,
+        purchasePrice: pricing.purchasePrice,
+        additionalCosts: pricing.additionalCosts,
+        shiftId: shift.id,
+        soldAt: Date.now(),
+      });
+    });
+    setSaleItem(null);
+    setSaleSize(null);
+    setSaleQty(1);
+  };
+
+  const updateSize = (
+    index: number,
+    field: 'name' | 'sellingPrice' | 'purchasePrice' | 'additionalCosts',
+    value: string,
+  ) => {
+    const sizes = [...form.sizes];
+    sizes[index] = { ...sizes[index], [field]: value };
+    setForm({ ...form, sizes });
+  };
+
+  const addSize = () => {
+    setForm({
+      ...form,
+      sizes: [
+        ...form.sizes,
+        { name: '', sellingPrice: '', purchasePrice: '', additionalCosts: '' },
+      ],
+    });
+  };
+
+  const removeSize = (index: number) => {
+    setForm({ ...form, sizes: form.sizes.filter((_, i) => i !== index) });
+  };
+
+  /** The effective sale price for the selected item + size. */
+  const salePricing = saleItem
+    ? resolvePricing(saleItem, saleSize)
+    : null;
+  const saleCostPrice = salePricing
+    ? salePricing.purchasePrice + salePricing.additionalCosts
+    : 0;
 
   return (
     <div>
@@ -225,10 +336,29 @@ export default function MenuPage() {
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <p className="truncate font-medium">{item.name}</p>
-                <p className="text-xs text-muted-foreground">
-                  {item.category} · Sell {fmtMoney(item.sellingPrice)} · Cost{' '}
-                  {fmtMoney(item.purchasePrice + item.additionalCosts)}
-                </p>
+                {item.hasSizes && item.sizes.length > 0 ? (
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {item.sizes.map((s) => (
+                      <span
+                        key={s.name}
+                        className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px]"
+                      >
+                        {s.name}: {fmtMoney(s.sellingPrice)}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    {item.category} · Sell {fmtMoney(item.sellingPrice)} · Cost{' '}
+                    {fmtMoney(item.purchasePrice + item.additionalCosts)}
+                  </p>
+                )}
+                {item.hasSizes && (
+                  <p className="text-xs text-muted-foreground">
+                    {item.category} · Cost base:{' '}
+                    {fmtMoney(item.purchasePrice + item.additionalCosts)}
+                  </p>
+                )}
                 <p
                   className={`mt-1 inline-flex items-center gap-1 text-xs ${
                     item.stock > 0 ? 'text-muted-foreground' : 'text-destructive'
@@ -239,17 +369,33 @@ export default function MenuPage() {
                 </p>
               </div>
               <div className="flex shrink-0 flex-col items-end gap-1.5">
-                <Button
-                  size="sm"
-                  variant="default"
-                  disabled={!isOpen || item.stock === 0}
-                  onClick={() => {
-                    setSaleItem(item);
-                    setSaleQty(1);
-                  }}
-                >
-                  <ShoppingCart className="mr-1 h-3.5 w-3.5" /> Direct Sale
-                </Button>
+                <div className="flex gap-1">
+                  <Button
+                    size="sm"
+                    variant="default"
+                    disabled={!isOpen || item.stock === 0}
+                    onClick={() => {
+                      setSaleItem(item);
+                      setSaleSize(null);
+                      setSaleQty(1);
+                    }}
+                  >
+                    <ShoppingCart className="mr-1 h-3.5 w-3.5" /> Sale
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!isOpen || item.stock === 0}
+                    onClick={() => {
+                      setSaleItem(item);
+                      setSaleSize(null);
+                      setSaleQty(1);
+                    }}
+                    title="Sell at cost (no profit)"
+                  >
+                    <Tag className="mr-1 h-3.5 w-3.5" /> Cost
+                  </Button>
+                </div>
                 <div className="flex gap-1">
                   <Button
                     size="icon"
@@ -281,7 +427,7 @@ export default function MenuPage() {
 
       {/* Add / edit dialog */}
       <Dialog open={formOpen} onOpenChange={setFormOpen}>
-        <DialogContent className="max-w-sm">
+        <DialogContent className="max-w-sm max-h-[85dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editing ? 'Edit item' : 'Add item'}</DialogTitle>
           </DialogHeader>
@@ -318,43 +464,59 @@ export default function MenuPage() {
                 </SelectContent>
               </Select>
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <Label>Purchase price</Label>
-                <Input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={form.purchasePrice}
-                  onChange={(e) =>
-                    setForm({ ...form, purchasePrice: e.target.value })
-                  }
-                />
+
+            {!form.hasSizes && (
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label>Purchase price</Label>
+                  <Input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={form.purchasePrice}
+                    onChange={(e) =>
+                      setForm({ ...form, purchasePrice: e.target.value })
+                    }
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label>Additional costs</Label>
+                  <Input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={form.additionalCosts}
+                    onChange={(e) =>
+                      setForm({ ...form, additionalCosts: e.target.value })
+                    }
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label>Selling price</Label>
+                  <Input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={form.sellingPrice}
+                    onChange={(e) =>
+                      setForm({ ...form, sellingPrice: e.target.value })
+                    }
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label>Stock quantity</Label>
+                  <Input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={form.stock}
+                    onChange={(e) => setForm({ ...form, stock: e.target.value })}
+                  />
+                </div>
               </div>
-              <div className="space-y-1">
-                <Label>Additional costs</Label>
-                <Input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={form.additionalCosts}
-                  onChange={(e) =>
-                    setForm({ ...form, additionalCosts: e.target.value })
-                  }
-                />
-              </div>
-              <div className="space-y-1">
-                <Label>Selling price</Label>
-                <Input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={form.sellingPrice}
-                  onChange={(e) =>
-                    setForm({ ...form, sellingPrice: e.target.value })
-                  }
-                />
-              </div>
+            )}
+
+            {form.hasSizes && (
               <div className="space-y-1">
                 <Label>Stock quantity</Label>
                 <Input
@@ -365,7 +527,89 @@ export default function MenuPage() {
                   onChange={(e) => setForm({ ...form, stock: e.target.value })}
                 />
               </div>
-            </div>
+            )}
+
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox
+                checked={form.hasSizes}
+                onCheckedChange={(v) => setForm({ ...form, hasSizes: v === true })}
+              />
+              This item has sizes
+            </label>
+
+            {form.hasSizes && (
+              <div className="space-y-2">
+                <Label className="text-xs text-muted-foreground">Sizes</Label>
+                {form.sizes.map((size, i) => (
+                  <div key={i} className="rounded-lg border border-border p-2.5 space-y-2">
+                    <div className="flex items-center gap-2">
+                      <Input
+                        value={size.name}
+                        onChange={(e) => updateSize(i, 'name', e.target.value)}
+                        placeholder="Size name (e.g. Small, Large)"
+                        className="flex-1"
+                      />
+                      {form.sizes.length > 2 && (
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-7 w-7 shrink-0 text-destructive"
+                          onClick={() => removeSize(i)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="space-y-1">
+                        <Label className="text-[11px]">Buy price</Label>
+                        <Input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={size.purchasePrice}
+                          onChange={(e) =>
+                            updateSize(i, 'purchasePrice', e.target.value)
+                          }
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-[11px]">Extra cost</Label>
+                        <Input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={size.additionalCosts}
+                          onChange={(e) =>
+                            updateSize(i, 'additionalCosts', e.target.value)
+                          }
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-[11px]">Sell price</Label>
+                        <Input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={size.sellingPrice}
+                          onChange={(e) =>
+                            updateSize(i, 'sellingPrice', e.target.value)
+                          }
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="w-full"
+                  onClick={addSize}
+                >
+                  <Plus className="mr-1 h-3.5 w-3.5" /> Add size
+                </Button>
+              </div>
+            )}
           </div>
           <DialogFooter>
             <Button onClick={save} className="w-full">
@@ -376,45 +620,84 @@ export default function MenuPage() {
       </Dialog>
 
       {/* Direct sale dialog */}
-      <Dialog open={!!saleItem} onOpenChange={() => setSaleItem(null)}>
+      <Dialog open={!!saleItem} onOpenChange={() => { setSaleItem(null); setSaleSize(null); }}>
         <DialogContent className="max-w-xs">
           <DialogHeader>
             <DialogTitle>Direct Sale — {saleItem?.name}</DialogTitle>
           </DialogHeader>
-          <div className="flex items-center justify-center gap-4 py-2">
-            <Button
-              variant="outline"
-              size="icon"
-              onClick={() => setSaleQty(Math.max(1, saleQty - 1))}
-            >
-              −
-            </Button>
-            <span className="w-10 text-center text-2xl font-bold">
-              {saleQty}
-            </span>
-            <Button
-              variant="outline"
-              size="icon"
-              onClick={() =>
-                setSaleQty(Math.min(saleItem?.stock ?? 1, saleQty + 1))
-              }
-            >
-              +
-            </Button>
+          <div className="space-y-3">
+            {saleItem?.hasSizes && saleItem.sizes.length > 0 && (
+              <div className="space-y-1.5">
+                <Label>Choose size</Label>
+                <div className="grid grid-cols-2 gap-2">
+                  {saleItem.sizes.map((s) => (
+                    <button
+                      key={s.name}
+                      type="button"
+                      onClick={() => setSaleSize(s.name)}
+                      className={`rounded-lg border px-2 py-2 text-xs font-semibold transition-colors ${
+                        saleSize === s.name
+                          ? 'border-primary bg-primary text-primary-foreground'
+                          : 'border-border bg-card text-foreground hover:bg-muted'
+                      }`}
+                    >
+                      {s.name} — {fmtMoney(s.sellingPrice)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="flex items-center justify-center gap-4 py-2">
+              <Button
+                variant="outline"
+                size="icon"
+                onClick={() => setSaleQty(Math.max(1, saleQty - 1))}
+              >
+                −
+              </Button>
+              <span className="w-10 text-center text-2xl font-bold">
+                {saleQty}
+              </span>
+              <Button
+                variant="outline"
+                size="icon"
+                onClick={() =>
+                  setSaleQty(Math.min(saleItem?.stock ?? 1, saleQty + 1))
+                }
+              >
+                +
+              </Button>
+            </div>
+            <div className="space-y-1.5">
+              <p className="text-center text-sm text-muted-foreground">
+                Sell price:{' '}
+                <b className="text-foreground">
+                  {fmtMoney((salePricing?.sellingPrice ?? 0) * saleQty)}
+                </b>
+              </p>
+              <p className="text-center text-sm text-muted-foreground">
+                At cost:{' '}
+                <b className="text-foreground">
+                  {fmtMoney(saleCostPrice * saleQty)}
+                </b>
+              </p>
+            </div>
           </div>
-          <p className="text-center text-sm text-muted-foreground">
-            Total:{' '}
-            <b className="text-foreground">
-              {fmtMoney((saleItem?.sellingPrice ?? 0) * saleQty)}
-            </b>
-          </p>
-          <DialogFooter>
+          <DialogFooter className="flex flex-col gap-2">
             <Button onClick={directSale} className="w-full">
-              Confirm sale
+              Sell at price — {fmtMoney((salePricing?.sellingPrice ?? 0) * saleQty)}
+            </Button>
+            <Button
+              onClick={directSaleAtCost}
+              variant="outline"
+              className="w-full"
+            >
+              Sell at cost — {fmtMoney(saleCostPrice * saleQty)}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
       {/* Add category dialog */}
       <Dialog open={catDialogOpen} onOpenChange={setCatDialogOpen}>
         <DialogContent className="max-w-sm">

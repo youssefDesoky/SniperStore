@@ -5,7 +5,7 @@ export const fmtMoney = (n: number): string =>
 
 export const fmtTime = (ts: number | null | undefined): string =>
   ts
-    ? new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    ? new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true })
     : '—';
 
 export const fmtDate = (ts: number | null | undefined): string =>

@@ -44,16 +44,39 @@ import {
   ShoppingCart,
   Receipt,
   X,
+  Pencil,
 } from '@/components/icons';
 
-/** Ticking clock shared by all device cards. */
+/**
+ * Ticking clock powered by a Web Worker.
+ * Unlike setInterval, a worker keeps ticking in background tabs,
+ * so the alarm fires even when the browser is minimized.
+ */
 function useNow(active: boolean) {
   const [now, setNow] = useState(() => Date.now());
+  const workerRef = useRef<Worker | null>(null);
+
   useEffect(() => {
-    if (!active) return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
+    if (!active) {
+      workerRef.current?.terminate();
+      workerRef.current = null;
+      return;
+    }
+
+    const blob = new Blob(
+      [`setInterval(() => postMessage('tick'), 1000);`],
+      { type: 'application/javascript' },
+    );
+    const w = new Worker(URL.createObjectURL(blob));
+    w.onmessage = () => setNow(Date.now());
+    workerRef.current = w;
+
+    return () => {
+      w.terminate();
+      workerRef.current = null;
+    };
   }, [active]);
+
   return now;
 }
 
@@ -180,9 +203,17 @@ export default function DevicesPage() {
 
   // ---------- add to session ----------
   const [billSession, setBillSession] = useState<Session | null>(null);
+  const [billItemTarget, setBillItemTarget] = useState<MenuItem | null>(null);
+  const [billItemQty, setBillItemQty] = useState(1);
 
-  const addItemToSession = async (session: Session, item: MenuItem) => {
+  const addItemToSession = async (session: Session, item: MenuItem, sizeName: string | null) => {
     if (!db) return;
+    const size = sizeName && item.hasSizes ? item.sizes.find((s) => s.name === sizeName) : null;
+    const sp = size ? size.sellingPrice : item.sellingPrice;
+    const pp = size ? size.purchasePrice : item.purchasePrice;
+    const ac = size ? size.additionalCosts : item.additionalCosts;
+    const itemName = size ? `${item.name} (${size.name})` : item.name;
+    const itemKey = size ? `${item.id}__${size.name}` : item.id;
     await runTransaction(db, async (tx) => {
       const itemRef = doc(db!, 'menuItems', item.id);
       const sessRef = doc(db!, 'sessions', session.id);
@@ -193,25 +224,55 @@ export default function DevicesPage() {
       const stock = (itemSnap.data()?.stock ?? 0) as number;
       if (stock < 1) throw new Error('Out of stock');
       const items = (sessSnap.data()?.items ?? []) as SessionItem[];
-      const idx = items.findIndex((i) => i.itemId === item.id);
+      const idx = items.findIndex((i) =>
+        sizeName ? `${i.itemId}__${i.sizeName}` === itemKey : i.itemId === item.id && !i.sizeName,
+      );
       const next =
         idx >= 0
-          ? items.map((i, n) => (n === idx ? { ...i, qty: i.qty + 1 } : i))
+          ? items.map((i, n) => (n === idx ? { ...i, qty: i.qty + billItemQty } : i))
           : [
               ...items,
               {
                 itemId: item.id,
-                name: item.name,
-                qty: 1,
-                sellingPrice: item.sellingPrice,
-                purchasePrice: item.purchasePrice,
-                additionalCosts: item.additionalCosts,
+                name: itemName,
+                sizeName,
+                qty: billItemQty,
+                sellingPrice: sp,
+                purchasePrice: pp,
+                additionalCosts: ac,
               },
             ];
-      tx.update(itemRef, { stock: stock - 1 });
+      tx.update(itemRef, { stock: stock - billItemQty });
       tx.update(sessRef, { items: next });
     });
+    setBillItemTarget(null);
+    setBillItemQty(1);
   };
+
+  // ---------- edit timer ----------
+  const [editTimerSession, setEditTimerSession] = useState<Session | null>(null);
+  const [editDuration, setEditDuration] = useState('');
+
+  const openEditTimer = (session: Session) => {
+    setEditTimerSession(session);
+    setEditDuration(String(session.durationMinutes ?? 60));
+  };
+
+  const confirmEditTimer = async () => {
+    if (!db || !editTimerSession) return;
+    const newDur = Math.max(1, Number(editDuration) || 1);
+    const elapsed = (Date.now() - editTimerSession.startTime) / 60000;
+    if (elapsed > newDur) {
+      setEditTimerError('The time entered is less than the time already elapsed.');
+      return;
+    }
+    await updateDoc(doc(db, 'sessions', editTimerSession.id), {
+      durationMinutes: newDur,
+    });
+    setEditTimerSession(null);
+  };
+
+  const [editTimerError, setEditTimerError] = useState('');
 
   // ---------- checkout ----------
   const [checkoutSession, setCheckoutSession] = useState<Session | null>(null);
@@ -251,6 +312,28 @@ export default function DevicesPage() {
   const sessionFor = (deviceId: string) =>
     activeSessions.find((s) => s.deviceId === deviceId);
 
+  const gridRef = useRef<HTMLDivElement>(null);
+  const [cardMinH, setCardMinH] = useState<number | undefined>(undefined);
+
+  // Re-measure whenever devices or sessions change
+  useEffect(() => {
+    const grid = gridRef.current;
+    if (!grid) return;
+    const cards = grid.querySelectorAll<HTMLElement>('[data-device-card]');
+    let max = 0;
+    cards.forEach((c) => {
+      c.style.minHeight = '';          // reset so we measure natural size
+      const h = c.offsetHeight;
+      if (h > max) max = h;
+    });
+    if (max > 0) {
+      setCardMinH(max);
+      cards.forEach((c) => {
+        c.style.minHeight = `${max}px`;
+      });
+    }
+  }, [devices, activeSessions]);
+
   return (
     <div>
       <PageHeader
@@ -270,13 +353,19 @@ export default function DevicesPage() {
       )}
 
       {/* Device grid */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div
+        ref={gridRef}
+        className="grid gap-3"
+        style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(350px, 1fr))' }}
+      >
         {devices.map((d) => {
           const session = sessionFor(d.id);
           return (
             <div
               key={d.id}
-              className={`rounded-xl border p-3 ${
+              data-device-card
+              style={{ minHeight: cardMinH ? `${cardMinH}px` : undefined }}
+              className={`flex min-w-[350px] flex-col rounded-xl border p-3 ${
                 session
                   ? 'border-primary/50 bg-primary/5'
                   : 'border-border bg-card'
@@ -292,6 +381,17 @@ export default function DevicesPage() {
                   </p>
                 </div>
                 <div className="flex items-center gap-1">
+                  {session && (
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        session.type === 'multi'
+                          ? 'bg-blue-500/15 text-blue-500'
+                          : 'bg-amber-500/15 text-amber-500'
+                      }`}
+                    >
+                      {session.type === 'multi' ? 'MULTI' : 'SINGLE'}
+                    </span>
+                  )}
                   <span
                     className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                       session
@@ -322,11 +422,12 @@ export default function DevicesPage() {
                   onDismissAlarm={dismissAlarm}
                   onAddItems={() => setBillSession(session)}
                   onCheckout={() => setCheckoutSession(session)}
+                  onEditTimer={() => openEditTimer(session)}
                   bill={billFor(session, now)}
                 />
               ) : (
                 <Button
-                  className="mt-3 w-full"
+                  className="mt-auto w-full"
                   variant="outline"
                   disabled={!isOpen}
                   onClick={() => {
@@ -442,7 +543,7 @@ export default function DevicesPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Start session dialog */}
+      {/* Start session dialog — customer name first */}
       <Dialog open={!!startDevice} onOpenChange={() => setStartDevice(null)}>
         <DialogContent className="max-w-sm" showCloseButton={false}>
           <div className="relative flex items-start gap-3 pt-2">
@@ -462,6 +563,14 @@ export default function DevicesPage() {
           </div>
           <div className="space-y-4">
             <div className="space-y-1.5">
+              <Label>Customer name</Label>
+              <Input
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                placeholder="Optional"
+              />
+            </div>
+            <div className="space-y-1.5">
               <Label>Session type</Label>
               <div className="grid grid-cols-2 gap-2">
                 <Button
@@ -478,14 +587,6 @@ export default function DevicesPage() {
                   Multi
                 </Button>
               </div>
-            </div>
-            <div className="space-y-1.5">
-              <Label>Customer name</Label>
-              <Input
-                value={customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
-                placeholder="Optional"
-              />
             </div>
             <div className="space-y-1.5">
               <Label>Timer mode</Label>
@@ -551,40 +652,117 @@ export default function DevicesPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Add-to-session dialog */}
-      <Dialog open={!!billSession} onOpenChange={() => setBillSession(null)}>
+      {/* Add-to-session dialog — with size picker */}
+      <Dialog open={!!billSession} onOpenChange={() => { setBillSession(null); setBillItemTarget(null); }}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle>Add to session — {billSession?.deviceName}</DialogTitle>
           </DialogHeader>
-          <div className="max-h-72 space-y-1.5 overflow-y-auto">
-            {menu.map((m) => (
-              <div
-                key={m.id}
-                className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-sm"
+          {billItemTarget ? (
+            <div className="space-y-3">
+              <Button
+                variant="ghost"
+                size="sm"
+                className="mb-0"
+                onClick={() => setBillItemTarget(null)}
               >
-                <div>
-                  <p className="font-medium">{m.name}</p>
-                  <p className="text-xs text-muted-foreground">
-                    {fmtMoney(m.sellingPrice)} · {m.stock} left
-                  </p>
+                ← Back to menu
+              </Button>
+              <p className="text-sm font-medium">{billItemTarget.name}</p>
+              {billItemTarget.hasSizes && billItemTarget.sizes.length > 0 && (
+                <div className="space-y-1.5">
+                  <Label>Choose size</Label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {billItemTarget.sizes.map((s) => (
+                      <button
+                        key={s.name}
+                        type="button"
+                        onClick={() => {
+                          billSession && addItemToSession(billSession, billItemTarget, s.name);
+                        }}
+                        className="rounded-lg border border-border px-2 py-2 text-xs font-semibold transition-colors hover:bg-muted"
+                      >
+                        {s.name} — {fmtMoney(s.sellingPrice)}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={m.stock === 0}
-                  onClick={() => billSession && addItemToSession(billSession, m)}
+              )}
+              {!billItemTarget.hasSizes && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-center gap-4">
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      onClick={() => setBillItemQty(Math.max(1, billItemQty - 1))}
+                    >
+                      −
+                    </Button>
+                    <span className="w-10 text-center text-2xl font-bold">{billItemQty}</span>
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      onClick={() =>
+                        setBillItemQty(Math.min(billItemTarget?.stock ?? 1, billItemQty + 1))
+                      }
+                    >
+                      +
+                    </Button>
+                  </div>
+                  <p className="text-center text-xs text-muted-foreground">
+                    {fmtMoney(billItemTarget.sellingPrice)} each · {billItemTarget.stock} in stock
+                  </p>
+                  <Button
+                    className="w-full"
+                    onClick={() => billSession && addItemToSession(billSession, billItemTarget, null)}
+                    disabled={billItemTarget.stock === 0}
+                  >
+                    Add {billItemQty}× {billItemTarget.name}
+                  </Button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="max-h-72 space-y-1.5 overflow-y-auto">
+              {menu.map((m) => (
+                <div
+                  key={m.id}
+                  className="flex items-center justify-between rounded-lg border border-border px-3 py-2 text-sm"
                 >
-                  <Plus className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            ))}
-            {menu.length === 0 && (
-              <p className="text-sm text-muted-foreground">
-                The menu is empty — add items from the Menu tab first.
-              </p>
-            )}
-          </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="font-medium">{m.name}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {m.hasSizes && m.sizes.length > 0
+                        ? `Sizes: ${m.sizes.map((s) => `${s.name} ${fmtMoney(s.sellingPrice)}`).join(', ')}`
+                        : fmtMoney(m.sellingPrice)
+                      }
+                      {' · '}{m.stock} left
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={m.stock === 0}
+                    onClick={() => {
+                      if (m.hasSizes && m.sizes.length > 0) {
+                        setBillItemTarget(m);
+                        setBillItemQty(1);
+                      } else {
+                        billSession && addItemToSession(billSession, m, null);
+                      }
+                    }}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              ))}
+              {menu.length === 0 && (
+                <p className="text-sm text-muted-foreground">
+                  The menu is empty — add items from the Menu tab first.
+                </p>
+              )}
+            </div>
+          )}
           {billSession && billSession.items.length > 0 && (
             <p className="text-xs text-muted-foreground">
               On bill:{' '}
@@ -613,7 +791,7 @@ export default function DevicesPage() {
                 <span>{fmtMoney(billFor(checkoutSession, now).timeTotal)}</span>
               </div>
               {checkoutSession.items.map((i) => (
-                <div key={i.itemId} className="flex justify-between">
+                <div key={`${i.itemId}-${i.sizeName}`} className="flex justify-between">
                   <span className="text-muted-foreground">
                     {i.qty}× {i.name}
                   </span>
@@ -631,6 +809,63 @@ export default function DevicesPage() {
           <DialogFooter>
             <Button onClick={confirmCheckout} className="w-full">
               <Square className="mr-1.5 h-4 w-4" /> Paid — close session
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit timer dialog */}
+      <Dialog
+        open={!!editTimerSession}
+        onOpenChange={() => { setEditTimerSession(null); setEditTimerError(''); }}
+      >
+        <DialogContent className="max-w-xs">
+          <DialogHeader>
+            <DialogTitle>Edit Timer — {editTimerSession?.deviceName}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            {editTimerSession && (
+              <p className="text-xs text-muted-foreground">
+                Started at {fmtTime(editTimerSession.startTime)}.{' '}
+                Elapsed: {fmtClock(now - editTimerSession.startTime)}.
+              </p>
+            )}
+            <div className="space-y-1.5">
+              <Label>New total duration (minutes)</Label>
+              <div className="grid grid-cols-5 gap-2">
+                {[15, 30, 60, 90, 120].map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setEditDuration(String(m))}
+                    className={`rounded-lg border px-2 py-2 text-xs font-semibold transition-colors ${
+                      editDuration === String(m)
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'border-border bg-card text-foreground hover:bg-muted'
+                    }`}
+                  >
+                    {m}m
+                  </button>
+                ))}
+              </div>
+              <Input
+                type="number"
+                min="1"
+                step="1"
+                value={editDuration}
+                onChange={(e) => setEditDuration(e.target.value)}
+                placeholder="Custom minutes"
+              />
+            </div>
+            {editTimerError && (
+              <p className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                {editTimerError}
+              </p>
+            )}
+          </div>
+          <DialogFooter>
+            <Button onClick={confirmEditTimer} className="w-full">
+              <Pencil className="mr-1 h-4 w-4" /> Update timer
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -659,6 +894,7 @@ function ActiveSessionBody({
   onDismissAlarm,
   onAddItems,
   onCheckout,
+  onEditTimer,
   bill,
 }: {
   session: Session;
@@ -667,6 +903,7 @@ function ActiveSessionBody({
   onDismissAlarm: () => void;
   onAddItems: () => void;
   onCheckout: () => void;
+  onEditTimer: () => void;
   bill: { billedMinutes: number; timeTotal: number; itemsT: number; total: number };
 }) {
   const isCountdown = session.timerMode === 'countdown' && session.durationMinutes;
@@ -675,7 +912,7 @@ function ActiveSessionBody({
   const overtime = isCountdown && now > end;
 
   return (
-    <div className="mt-3 space-y-2.5">
+    <div className="mt-3 flex-1 space-y-2.5">
       <div className="text-center">
         <p
           className={`font-mono text-3xl font-bold tabular-nums ${
@@ -685,8 +922,8 @@ function ActiveSessionBody({
           {overtime ? `-${fmtClock(now - end)}` : fmtClock(display)}
         </p>
         <p className="text-xs text-muted-foreground">
-          {session.type === 'multi' ? 'Multi' : 'Single'} · started{' '}
-          {fmtTime(session.startTime)}
+          {session.customerName && `${session.customerName} · `}
+          started {fmtTime(session.startTime)}
           {isCountdown && ` · ends ${fmtTime(end)}`}
         </p>
       </div>
@@ -708,10 +945,15 @@ function ActiveSessionBody({
         <span className="font-bold">{fmtMoney(bill.total)}</span>
       </div>
 
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-3 gap-2">
         <Button variant="outline" size="sm" onClick={onAddItems}>
           <ShoppingCart className="mr-1 h-3.5 w-3.5" /> Add items
         </Button>
+        {isCountdown && (
+          <Button variant="outline" size="sm" onClick={onEditTimer}>
+            <Pencil className="mr-1 h-3.5 w-3.5" /> Timer
+          </Button>
+        )}
         <Button size="sm" onClick={onCheckout}>
           Checkout
         </Button>

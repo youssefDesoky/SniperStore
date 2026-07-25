@@ -10,6 +10,13 @@ export interface Employee {
   createdAt: number;
 }
 
+export interface MenuItemSize {
+  name: string;
+  sellingPrice: number;
+  purchasePrice: number;
+  additionalCosts: number;
+}
+
 export interface MenuItem {
   id: string;
   name: string;
@@ -18,6 +25,8 @@ export interface MenuItem {
   additionalCosts: number;
   sellingPrice: number;
   stock: number;
+  hasSizes: boolean;
+  sizes: MenuItemSize[];
   createdAt: number;
 }
 
@@ -43,6 +52,7 @@ export type TimerMode = 'open' | 'countdown';
 export interface SessionItem {
   itemId: string;
   name: string;
+  sizeName: string | null;
   qty: number;
   sellingPrice: number;
   purchasePrice: number;
@@ -77,6 +87,7 @@ export interface DirectSale {
   id: string;
   itemId: string;
   name: string;
+  sizeName: string | null;
   qty: number;
   sellingPrice: number;
   purchasePrice: number;
@@ -132,4 +143,4 @@ export interface Attendance {
 
 /** Location of the venue — check-in is only allowed inside this radius. */
 export const TARGET_LOCATION = { latitude: 30.3047651, longitude: 31.7183537 };
-export const ALLOWED_RADIUS_METERS = 10000;
+export const ALLOWED_RADIUS_METERS = 200;
