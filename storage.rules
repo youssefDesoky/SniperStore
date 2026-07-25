@@ -1,0 +1,20 @@
+rules_version = '2';
+
+// Deploy with:  firebase deploy --only storage
+// Profile pictures: any signed-in employee can view, but you can only
+// upload/replace your own avatar, max 5 MB, images only.
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /avatars/{uid} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null
+        && request.auth.uid == uid
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
