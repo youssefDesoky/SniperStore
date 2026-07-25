@@ -146,6 +146,7 @@ export default function DevicesPage() {
   const [sessType, setSessType] = useState<SessionType>('single');
   const [timerMode, setTimerMode] = useState<TimerMode>('open');
   const [duration, setDuration] = useState('60');
+  const [customerName, setCustomerName] = useState('');
 
   const startSession = async () => {
     if (!db || !startDevice || !shift) return;
@@ -156,6 +157,7 @@ export default function DevicesPage() {
     await addDoc(collection(db, 'sessions'), {
       deviceId: startDevice.id,
       deviceName: startDevice.name,
+      customerName: customerName.trim(),
       type: sessType,
       pricePerHour,
       timerMode,
@@ -173,6 +175,7 @@ export default function DevicesPage() {
     });
     await updateDoc(doc(db, 'devices', startDevice.id), { status: 'active' });
     setStartDevice(null);
+    setCustomerName('');
   };
 
   // ---------- add to session ----------
@@ -475,6 +478,14 @@ export default function DevicesPage() {
                   Multi
                 </Button>
               </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Customer name</Label>
+              <Input
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                placeholder="Optional"
+              />
             </div>
             <div className="space-y-1.5">
               <Label>Timer mode</Label>

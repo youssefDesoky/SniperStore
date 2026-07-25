@@ -53,6 +53,7 @@ export interface Session {
   id: string;
   deviceId: string;
   deviceName: string;
+  customerName: string;
   type: SessionType;
   pricePerHour: number;
   timerMode: TimerMode;
