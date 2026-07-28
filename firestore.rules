@@ -20,20 +20,20 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // ---- Attendance (one document per day, id = 'YYYY-MM-DD') ----
+    // ---- Attendance subcollection (one shift doc per check-in) ----
     match /attendance/{dateId} {
       allow read: if signedIn();
-      allow create: if signedIn()
-        // The person checking in must be the authenticated user.
-        && request.resource.data.employeeId == request.auth.uid
-        // One person per day: the doc must not already exist (create only).
-        && !exists(/databases/$(database)/documents/attendance/$(dateId));
-      allow update: if signedIn()
-        // Only the employee who opened the shift may modify it (e.g. check-out).
-        && resource.data.employeeId == request.auth.uid
-        // Ownership cannot be transferred.
-        && request.resource.data.employeeId == resource.data.employeeId;
-      allow delete: if false;
+      allow write: if false;
+
+      match /shifts/{shiftId} {
+        allow read: if signedIn();
+        allow create: if signedIn()
+          && request.resource.data.employeeId == request.auth.uid;
+        allow update: if signedIn()
+          && resource.data.employeeId == request.auth.uid
+          && request.resource.data.employeeId == resource.data.employeeId;
+        allow delete: if false;
+      }
     }
 
     // ---- Menu / inventory ----
@@ -58,7 +58,7 @@ service cloud.firestore {
       allow read: if signedIn();
       allow create: if signedIn();
       allow update: if signedIn();
-      allow delete: if false; // sessions are financial records
+      allow delete: if signedIn(); // cancel session
     }
 
     // ---- Direct sales ----
