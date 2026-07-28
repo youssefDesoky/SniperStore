@@ -1,61 +1,92 @@
- function _optionalChain(ops) { let lastAccessLHS = undefined; let value = ops[0]; let i = 1; while (i < ops.length) { const op = ops[i]; const fn = ops[i + 1]; i += 2; if ((op === 'optionalAccess' || op === 'optionalCall') && value == null) { return undefined; } if (op === 'access' || op === 'optionalAccess') { lastAccessLHS = value; value = fn(value); } else if (op === 'call' || op === 'optionalCall') { value = fn((...args) => value.call(lastAccessLHS, ...args)); lastAccessLHS = undefined; } } return value; }import { useEffect, useState } from 'react';
-import { doc, onSnapshot, updateDoc } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
-import { dateId } from '@/lib/format';
-
+import { useEffect, useState } from "react";
+import {
+  collection,
+  doc,
+  onSnapshot,
+  query,
+  updateDoc,
+  where
+} from "firebase/firestore";
+import { db } from "@/config/firebase";
+import { dateId } from "@/utils/format";
+import useAuth from "@/hooks/useAuth";
 
 /**
- * Subscribes to today's attendance document.
- * `shift` is non-null when someone is checked in today; `shift.checkOut`
- * tells whether the shift is still open. The shift id (the local date
- * string) is stamped on every session, sale and tournament created while
- * the shift is open, which is what ties the Statistics tab to the
- * check-in → check-out window.
+ * Subscribes to the current user's active shift in the
+ * attendance/{dateId}/shifts subcollection.
  *
  * Auto-checkout: if a shift is still open when the clock passes 5 AM
  * (the business-day boundary), it is closed automatically.
+ *
+ * Returns:
+ *   activeShift – the current user's open shift doc (or null)
+ *   shifts      – all shifts for the business day
+ *   isOpen      – whether the current user has an active shift
+ *   loading     – subscription loading state
  */
-export function useShift(date = dateId()) {
-  const [shift, setShift] = useState(null);
+export default function useShift(date = dateId()) {
+  const { user } = useAuth();
+  const [activeShift, setActiveShift] = useState(null);
+  const [shifts, setShifts] = useState([]);
   const [loading, setLoading] = useState(true);
 
+  // Subscribe to all shifts for this business day
   useEffect(() => {
     if (!db) {
       setLoading(false);
       return;
     }
-    const unsub = onSnapshot(doc(db, 'attendance', date), (snap) => {
-      setShift(
-        snap.exists()
-          ? ({ id: snap.id, ...(snap.data() ) } )
-          : null,
-      );
-      setLoading(false);
-    });
-    return unsub;
-  }, [date]);
+    const colRef = collection(db, "attendance", date, "shifts");
+    const unsub = onSnapshot(
+      colRef,
+      (snap) => {
+        const all = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        setShifts(all);
 
-  // Auto-checkout at 5 AM
+        // Find current user's active shift (checkOut === null)
+        const my = user
+          ? all.find((s) => s.employeeId === user.uid && s.checkOut === null)
+          : null;
+        setActiveShift(my ?? null);
+        setLoading(false);
+      },
+      (err) => {
+        console.error("[useShift] onSnapshot error:", err);
+        setLoading(false);
+      }
+    );
+    return unsub;
+  }, [date, user?.uid]);
+
+  // Auto-checkout stale shifts at 5 AM business-day boundary.
   useEffect(() => {
-    if (!shift || shift.checkOut !== null || !db) return;
+    if (!db || shifts.length === 0) return;
 
     const now = new Date();
-    const fiveAM = new Date(now);
-    fiveAM.setHours(5, 0, 0, 0);
+    const todayFiveAM = new Date(now);
+    todayFiveAM.setHours(5, 0, 0, 0);
 
-    if (now.getTime() >= fiveAM.getTime()) {
-      updateDoc(doc(db, 'attendance', shift.id), { checkOut: Date.now() });
-      return;
+    for (const s of shifts) {
+      if (s.checkOut !== null) continue;
+      // Only close shifts whose checkIn was BEFORE today's 5 AM
+      if (s.checkIn >= todayFiveAM.getTime()) continue;
+
+      if (now.getTime() >= todayFiveAM.getTime()) {
+        updateDoc(doc(db, "attendance", date, "shifts", s.id), {
+          checkOut: Date.now()
+        });
+      } else {
+        const delay = todayFiveAM.getTime() - now.getTime();
+        const timer = setTimeout(() => {
+          updateDoc(doc(db, "attendance", date, "shifts", s.id), {
+            checkOut: Date.now()
+          });
+        }, delay);
+        return () => clearTimeout(timer);
+      }
     }
+  }, [shifts, date]);
 
-    const delay = fiveAM.getTime() - now.getTime();
-    const timer = setTimeout(() => {
-      updateDoc(doc(db, 'attendance', shift.id), { checkOut: Date.now() });
-    }, delay);
-
-    return () => clearTimeout(timer);
-  }, [_optionalChain([shift, 'optionalAccess', _ => _.id]), _optionalChain([shift, 'optionalAccess', _2 => _2.checkOut])]);
-
-  const isOpen = Boolean(shift && shift.checkOut === null);
-  return { shift, isOpen, loading };
+  const isOpen = Boolean(activeShift);
+  return { activeShift, shifts, isOpen, loading };
 }

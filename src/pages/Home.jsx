@@ -1,20 +1,16 @@
-import {jsxs as _jsxs, Fragment as _Fragment, jsx as _jsx} from "react/jsx-runtime";import { useState } from 'react'
-import '../App.css'
-
+import { useState } from "react";
+import "../App.css";
 export default function Home() {
-  const [count, setCount] = useState(0)
-
-  return (
-    _jsxs(_Fragment, { children: [
-      _jsx('h1', { children: "Vite + React"  })
-      , _jsxs('div', { className: "card", children: [
-        _jsxs('button', { onClick: () => setCount((count) => count + 1), children: ["count is "
-            , count
-        ]})
-        , _jsxs('p', { children: ["Edit "
-           , _jsx('code', { children: "src/App.tsx"}), " and save to test HMR"
-        ]})
-      ]})
-    ]})
-  )
+  const [count, setCount] = useState(0);
+  return <>
+      <h1>Vite + React</h1>
+      <div className="card">
+        <button onClick={() => setCount((count2) => count2 + 1)}>
+          count is {count}
+        </button>
+        <p>
+          Edit <code>src/App.tsx</code> and save to test HMR
+        </p>
+      </div>
+    </>;
 }
