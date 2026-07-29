@@ -7,6 +7,7 @@ import useShifts from "@/hooks/useShifts";
 import computeStats from "@/utils/statsUtils";
 import ShiftDetailView from "@/components/ShiftDetailView";
 import PageHeader from "@/components/PageHeader";
+import StatsPageSkeleton from "@/components/skeletons/StatsPageSkeleton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -24,9 +25,9 @@ import {
 export default function StatsPage() {
   const { activeShift, isOpen, loading } = useShift();
   const { shifts: todayShifts } = useShifts(dateId());
-  const { data: sessions } = useCollection("sessions", "startTime", "desc");
-  const { data: sales } = useCollection("sales", "soldAt", "desc");
-  const { data: tournaments } = useCollection(
+  const { data: sessions, loading: sessionsLoading } = useCollection("sessions", "startTime", "desc");
+  const { data: sales, loading: salesLoading } = useCollection("sales", "soldAt", "desc");
+  const { data: tournaments, loading: tournamentsLoading } = useCollection(
     "tournaments",
     "createdAt",
     "desc"
@@ -83,6 +84,8 @@ export default function StatsPage() {
       tx.update(miRef, { stock: increment(sale.qty) });
     });
   };
+
+  if (sessionsLoading || salesLoading || tournamentsLoading) return <StatsPageSkeleton />;
 
   const subtitle = (() => {
     if (loading) return "";

@@ -23,6 +23,7 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(true);
   const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState({});
   const [busy, setBusy] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [shake, setShake] = useState(false);
@@ -31,6 +32,11 @@ export default function LoginPage() {
   const submit = async (e) => {
     e.preventDefault();
     setError("");
+    const errs = {};
+    if (!email.trim()) errs.email = "Email is required";
+    if (!password) errs.password = "Password is required";
+    setFieldErrors(errs);
+    if (Object.keys(errs).length > 0) return;
     setBusy(true);
     try {
       await login(email.trim(), password);
@@ -145,10 +151,14 @@ export default function LoginPage() {
                           autoFocus
                           required
                           value={email}
-                          onChange={(e) => setEmail(e.target.value)}
+                          onChange={(e) => {
+                            setEmail(e.target.value);
+                            if (fieldErrors.email) setFieldErrors({ ...fieldErrors, email: "" });
+                          }}
                           placeholder="you@sniperplaystation.com"
                           className="h-11 pl-10"
                         />
+                        {fieldErrors.email && <p className="mt-1 text-xs text-destructive">{fieldErrors.email}</p>}
                       </div>
                     </div>
 
@@ -164,10 +174,14 @@ export default function LoginPage() {
                           autoComplete="current-password"
                           required
                           value={password}
-                          onChange={(e) => setPassword(e.target.value)}
+                          onChange={(e) => {
+                            setPassword(e.target.value);
+                            if (fieldErrors.password) setFieldErrors({ ...fieldErrors, password: "" });
+                          }}
                           placeholder="••••••••"
                           className="h-11 pl-10 pr-10"
                         />
+                        {fieldErrors.password && <p className="mt-1 text-xs text-destructive">{fieldErrors.password}</p>}
                         <button
                           type="button"
                           tabIndex={-1}

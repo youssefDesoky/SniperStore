@@ -15,6 +15,7 @@ export default function ActiveSessionBody({
   onCheckout,
   onEditTimer,
   onCancel,
+  onStopTimer,
   bill,
   readOnly,
   checkedInName
@@ -38,14 +39,6 @@ export default function ActiveSessionBody({
         </p>
       </div>
 
-      {alarming && !readOnly && <Button
-    variant="destructive"
-    className="w-full animate-pulse"
-    onClick={onDismissAlarm}
-  >
-          <BellOff className="mr-1.5 h-4 w-4" /> Stop alarm
-        </Button>}
-
       <div className="flex justify-between rounded-lg bg-muted/60 px-3 py-1.5 text-xs">
         <span>
           Time {fmtMoney(bill.timeTotal)} + Items {fmtMoney(bill.itemsT)}
@@ -53,17 +46,25 @@ export default function ActiveSessionBody({
         <span className="font-bold">{fmtMoney(bill.total)}</span>
       </div>
 
+      {overtime && <Button
+    variant="destructive"
+    className="w-full animate-pulse"
+    onClick={onStopTimer}
+  >
+          <BellOff className="mr-1.5 h-4 w-4" /> Stop timer
+        </Button>}
+
       {!readOnly && <div className="grid grid-cols-2 gap-2">
-        <Button variant="outline" size="sm" onClick={onAddItems}>
+        {!overtime && <Button variant="outline" size="sm" onClick={onAddItems}>
           <ShoppingCart className="mr-1 h-3.5 w-3.5" /> Add items
-        </Button>
-        {isCountdown && <Button variant="outline" size="sm" onClick={onEditTimer}>
+        </Button>}
+        {isCountdown && !overtime && <Button variant="outline" size="sm" onClick={onEditTimer}>
             <Pencil className="mr-1 h-3.5 w-3.5" /> Timer
           </Button>}
-        <Button size="sm" className={!within15 ? "col-span-2" : ""} onClick={onCheckout}>
+        <Button size="sm" className={overtime ? "col-span-2" : ""} onClick={onCheckout}>
           Checkout
         </Button>
-        {within15 && <Button variant="destructive" size="sm" className={!isCountdown ? "col-span-2" : ""} onClick={() => onCancel(session)}>
+        {!overtime && <Button variant="destructive" size="sm" className={!isCountdown ? "col-span-2" : ""} onClick={() => onCancel(session)}>
             <X className="mr-1 h-3.5 w-3.5" /> Cancel
           </Button>}
       </div>}

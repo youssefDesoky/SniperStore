@@ -9,14 +9,13 @@ import OfflineLockOverlay from "@/components/OfflineLockOverlay";
 
 export default function Shell() {
   const { user, loading } = useAuth();
+  const { isOnline, isOfflineTooLong } = useOnlineStatus();
   if (loading) {
     return <div className="flex min-h-dvh items-center justify-center bg-background">
         <Loader2 className="h-8 w-8 animate-spin text-primary" />
       </div>;
   }
   if (!user) return <LoginPage />;
-
-  const { isOnline, isOfflineTooLong } = useOnlineStatus();
 
   return <div className="flex min-h-dvh bg-background text-foreground">
       <OfflineLockOverlay visible={isOfflineTooLong} />

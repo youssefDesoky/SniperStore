@@ -11,6 +11,7 @@ import useShift from "@/hooks/useShift";
 import roundRobin from "@/utils/tournamentUtils";
 import knockout from "@/utils/tournamentUtilsKnockout";
 import PageHeader from "@/components/PageHeader";
+import TournamentsPageSkeleton from "@/components/skeletons/TournamentsPageSkeleton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -25,7 +26,7 @@ import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { dateId, fmtDateTime } from "@/utils/format";
 import { Plus, Trophy, X, Crown, History } from "@/components/icons";
 export default function TournamentsPage() {
-  const { data: tournaments } = useCollection(
+  const { data: tournaments, loading: tournamentsLoading } = useCollection(
     "tournaments",
     "createdAt",
     "desc"
@@ -37,11 +38,16 @@ export default function TournamentsPage() {
   const [name, setName] = useState("");
   const [format, setFormat] = useState("points");
   const [names, setNames] = useState(["", ""]);
+  const [createErrors, setCreateErrors] = useState({});
   const setNameAt = (i, v) => setNames(names.map((n, idx) => idx === i ? v : n));
   const createTournament = async () => {
-    if (!db || !isOpen) return;
+    const errs = {};
+    if (!name.trim()) errs.name = "Tournament name is required";
     const clean = names.map((n) => n.trim()).filter(Boolean);
-    if (!name.trim() || clean.length < 2) return;
+    if (clean.length < 2) errs.participants = "At least 2 participants are required";
+    setCreateErrors(errs);
+    if (Object.keys(errs).length > 0) return;
+    if (!db || !isOpen) return;
     const participants = clean.map((n) => ({
       name: n,
       points: 0,
@@ -69,12 +75,18 @@ export default function TournamentsPage() {
   const [matchCtx, setMatchCtx] = useState(null);
   const [s1, setS1] = useState("");
   const [s2, setS2] = useState("");
+  const [scoreErrors, setScoreErrors] = useState({});
   const recordResult = async () => {
+    const errs = {};
+    if (s1 === "" || Number.isNaN(Number(s1))) errs.s1 = "Score is required";
+    if (s2 === "" || Number.isNaN(Number(s2))) errs.s2 = "Score is required";
+    if (matchCtx?.m?.round > 0 && Number(s1) === Number(s2) && s1 !== "" && s2 !== "") errs.draw = "Draws are not allowed in knockout matches";
+    setScoreErrors(errs);
+    if (Object.keys(errs).length > 0) return;
     if (!db || !matchCtx) return;
     const { t, m } = matchCtx;
     const a = Number(s1);
     const b = Number(s2);
-    if (Number.isNaN(a) || Number.isNaN(b)) return;
     const isKnockoutMatch = m.round > 0;
     const winner = a === b ? isKnockoutMatch ? null : null : a > b ? m.p1 : m.p2;
     if (isKnockoutMatch && a === b) return;
@@ -166,6 +178,7 @@ export default function TournamentsPage() {
     (a, b) => b.points - a.points || b.wins - a.wins
   );
   const rounds = (t) => [...new Set(t.matches.map((m) => m.round))].sort((a, b) => a - b);
+  if (tournamentsLoading) return <TournamentsPageSkeleton />;
   return <div>
       <PageHeader
     title="Tournaments"
@@ -302,7 +315,10 @@ export default function TournamentsPage() {
           </p>}
       </div>
 
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      <Dialog open={createOpen} onOpenChange={(open) => {
+        setCreateOpen(open);
+        if (!open) setCreateErrors({});
+      }}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle>New tournament</DialogTitle>
@@ -312,9 +328,13 @@ export default function TournamentsPage() {
               <Label>Tournament name</Label>
               <Input
     value={name}
-    onChange={(e) => setName(e.target.value)}
+    onChange={(e) => {
+      setName(e.target.value);
+      if (createErrors.name) setCreateErrors({ ...createErrors, name: "" });
+    }}
     placeholder="Friday FIFA Cup"
   />
+              {createErrors.name && <p className="text-xs text-destructive">{createErrors.name}</p>}
             </div>
             <div className="space-y-1">
               <Label>Format</Label>
@@ -337,6 +357,7 @@ export default function TournamentsPage() {
             </div>
             <div className="space-y-1">
               <Label>Participants</Label>
+              {createErrors.participants && <p className="text-xs text-destructive">{createErrors.participants}</p>}
               <div className="max-h-44 space-y-1.5 overflow-y-auto pr-1">
                 {names.map((n, i) => <div key={i} className="flex gap-1.5">
                     <Input
@@ -372,7 +393,10 @@ export default function TournamentsPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!matchCtx} onOpenChange={() => setMatchCtx(null)}>
+      <Dialog open={!!matchCtx} onOpenChange={() => {
+        setMatchCtx(null);
+        setScoreErrors({});
+      }}>
         <DialogContent className="max-w-xs">
           <DialogHeader>
             <DialogTitle>Record result</DialogTitle>
@@ -385,9 +409,13 @@ export default function TournamentsPage() {
     type="number"
     min="0"
     value={s1}
-    onChange={(e) => setS1(e.target.value)}
+    onChange={(e) => {
+      setS1(e.target.value);
+      if (scoreErrors.s1) setScoreErrors({ ...scoreErrors, s1: "" });
+    }}
     className="text-center text-lg font-bold"
   />
+                  {scoreErrors.s1 && <p className="text-xs text-destructive">{scoreErrors.s1}</p>}
                 </div>
                 <span className="pt-5 font-bold text-muted-foreground">–</span>
                 <div className="flex-1 space-y-1 text-center">
@@ -396,12 +424,17 @@ export default function TournamentsPage() {
     type="number"
     min="0"
     value={s2}
-    onChange={(e) => setS2(e.target.value)}
+    onChange={(e) => {
+      setS2(e.target.value);
+      if (scoreErrors.s2) setScoreErrors({ ...scoreErrors, s2: "" });
+    }}
     className="text-center text-lg font-bold"
   />
+                  {scoreErrors.s2 && <p className="text-xs text-destructive">{scoreErrors.s2}</p>}
                 </div>
               </div>
-              {matchCtx.m.round > 0 && <p className="text-center text-xs text-muted-foreground">
+              {scoreErrors.draw && <p className="rounded-md bg-destructive/10 px-3 py-2 text-center text-xs text-destructive">{scoreErrors.draw}</p>}
+              {matchCtx.m.round > 0 && !scoreErrors.draw && <p className="text-center text-xs text-muted-foreground">
                   Knockout match: a draw is not allowed.
                 </p>}
             </div>}
