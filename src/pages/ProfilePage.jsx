@@ -21,6 +21,7 @@ import {
 } from "@/utils/geo";
 import { TARGET_LOCATION, ALLOWED_RADIUS_METERS } from "@/types";
 import PageHeader from "@/components/PageHeader";
+import ProfilePageSkeleton from "@/components/skeletons/ProfilePageSkeleton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -47,6 +48,7 @@ export default function ProfilePage() {
   const [busy, setBusy] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [form, setForm] = useState({ name: "", address: "", phone: "" });
+  const [profileErrors, setProfileErrors] = useState({});
   const [resultOpen, setResultOpen] = useState(false);
   const [result, setResult] = useState({ type: "success", message: "" });
   const fileRef = useRef(null);
@@ -57,9 +59,14 @@ export default function ProfilePage() {
       address: employee.address,
       phone: employee.phone
     });
+    setProfileErrors({});
     setEditOpen(true);
   };
   const saveProfile = async () => {
+    const errs = {};
+    if (!form.name.trim()) errs.name = "Name is required";
+    setProfileErrors(errs);
+    if (Object.keys(errs).length > 0) return;
     if (!db || !employee) return;
     setBusy(true);
     await setDoc(
@@ -196,7 +203,7 @@ export default function ProfilePage() {
   const someoneElseIn = anyoneCheckedIn && !isOpen;
   const activeEmployeeName = shifts.find((s) => s.checkOut === null)?.employeeName ?? "";
   const iAmIn = isOpen;
-  if (!employee) return null;
+  if (!employee) return <ProfilePageSkeleton />;
   return <div>
       <PageHeader title="Profile" subtitle="Employee & attendance" />
 
@@ -246,7 +253,10 @@ export default function ProfilePage() {
       </div>
 
       {/* Edit profile dialog */}
-      <Dialog open={editOpen} onOpenChange={setEditOpen}>
+      <Dialog open={editOpen} onOpenChange={(open) => {
+        setEditOpen(open);
+        if (!open) setProfileErrors({});
+      }}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle>Edit Profile</DialogTitle>
@@ -256,8 +266,12 @@ export default function ProfilePage() {
               <Label>Name</Label>
               <Input
     value={form.name}
-    onChange={(e) => setForm({ ...form, name: e.target.value })}
+    onChange={(e) => {
+      setForm({ ...form, name: e.target.value });
+      if (profileErrors.name) setProfileErrors({ ...profileErrors, name: "" });
+    }}
   />
+              {profileErrors.name && <p className="text-xs text-destructive">{profileErrors.name}</p>}
             </div>
             <div className="space-y-1">
               <Label>Address</Label>

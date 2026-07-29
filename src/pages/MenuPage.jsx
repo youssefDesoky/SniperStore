@@ -11,6 +11,7 @@ import { db } from "@/config/firebase";
 import useCollection from "@/hooks/useCollection";
 import useShift from "@/hooks/useShift";
 import PageHeader from "@/components/PageHeader";
+import MenuPageSkeleton from "@/components/skeletons/MenuPageSkeleton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -46,12 +47,13 @@ const emptyForm = {
   ]
 };
 export default function MenuPage() {
-  const { data: items } = useCollection("menuItems");
+  const { data: items, loading: itemsLoading } = useCollection("menuItems");
   const { data: categoryDocs } = useCollection("menuCategories", "name", "asc");
   const { isOpen, loading, shifts } = useShift();
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(emptyForm);
+  const [itemErrors, setItemErrors] = useState({});
   const [saleItem, setSaleItem] = useState(null);
   const [saleSize, setSaleSize] = useState(null);
   const [saleQty, setSaleQty] = useState(1);
@@ -60,6 +62,7 @@ export default function MenuPage() {
   const [returnQty, setReturnQty] = useState(1);
   const [filter, setFilter] = useState("All");
   const [catDialogOpen, setCatDialogOpen] = useState(false);
+  const [catErrors, setCatErrors] = useState({});
   const [newCatName, setNewCatName] = useState("");
   const [confirmCat, setConfirmCat] = useState(null);
   const [confirmItem, setConfirmItem] = useState(null);
@@ -71,6 +74,7 @@ export default function MenuPage() {
   const openAdd = () => {
     setEditing(null);
     setForm(emptyForm);
+    setItemErrors({});
     setFormOpen(true);
   };
   const openEdit = (item) => {
@@ -96,7 +100,17 @@ export default function MenuPage() {
     setFormOpen(true);
   };
   const save = async () => {
-    if (!db || !form.name.trim()) return;
+    const errs = {};
+    if (!form.name.trim()) errs.name = "Item name is required";
+    if (form.hasSizes) {
+      const namedSizes = form.sizes.filter((s) => s.name.trim());
+      if (namedSizes.length === 0) errs.sizes = "At least one size is required";
+    } else {
+      if (form.sellingPrice === "" || Number(form.sellingPrice) < 0) errs.sellingPrice = "Selling price is required";
+    }
+    setItemErrors(errs);
+    if (Object.keys(errs).length > 0) return;
+    if (!db) return;
     const sizes = form.hasSizes ? form.sizes.filter((s) => s.name.trim()).map((s) => ({
       name: s.name.trim(),
       sellingPrice: Number(s.sellingPrice) || 0,
@@ -124,7 +138,11 @@ export default function MenuPage() {
     setFormOpen(false);
   };
   const saveCategory = async () => {
-    if (!db || !newCatName.trim()) return;
+    const errs = {};
+    if (!newCatName.trim()) errs.name = "Category name is required";
+    setCatErrors(errs);
+    if (Object.keys(errs).length > 0) return;
+    if (!db) return;
     const name = newCatName.trim();
     if (categories.includes(name)) {
       setNewCatName("");
@@ -297,6 +315,7 @@ export default function MenuPage() {
   const saleCostPrice = salePricing ? salePricing.purchasePrice + salePricing.additionalCosts : 0;
   const returnPricing = returnItem ? resolvePricing(returnItem, returnSize) : null;
   const returnCostPrice = returnPricing ? returnPricing.purchasePrice + returnPricing.additionalCosts : 0;
+  if (itemsLoading) return <MenuPageSkeleton />;
   return <div>
       <PageHeader
     title="Menu"
@@ -419,7 +438,10 @@ export default function MenuPage() {
       {
     /* Add / edit dialog */
   }
-      <Dialog open={formOpen} onOpenChange={setFormOpen}>
+      <Dialog open={formOpen} onOpenChange={(open) => {
+        setFormOpen(open);
+        if (!open) setItemErrors({});
+      }}>
         <DialogContent className="max-w-sm max-h-[85dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editing ? "Edit item" : "Add item"}</DialogTitle>
@@ -429,9 +451,13 @@ export default function MenuPage() {
               <Label>Name</Label>
               <Input
     value={form.name}
-    onChange={(e) => setForm({ ...form, name: e.target.value })}
+    onChange={(e) => {
+      setForm({ ...form, name: e.target.value });
+      if (itemErrors.name) setItemErrors({ ...itemErrors, name: "" });
+    }}
     placeholder="Pepsi, Chips, Controller rental…"
   />
+              {itemErrors.name && <p className="text-xs text-destructive">{itemErrors.name}</p>}
             </div>
             <div className="space-y-1">
               <Label>Category</Label>
@@ -480,8 +506,12 @@ export default function MenuPage() {
     min="0"
     step="0.01"
     value={form.sellingPrice}
-    onChange={(e) => setForm({ ...form, sellingPrice: e.target.value })}
+    onChange={(e) => {
+      setForm({ ...form, sellingPrice: e.target.value });
+      if (itemErrors.sellingPrice) setItemErrors({ ...itemErrors, sellingPrice: "" });
+    }}
   />
+                  {itemErrors.sellingPrice && <p className="text-xs text-destructive">{itemErrors.sellingPrice}</p>}
                 </div>
                 <div className="space-y-1">
                   <Label>Stock quantity</Label>
@@ -516,6 +546,7 @@ export default function MenuPage() {
 
             {form.hasSizes && <div className="space-y-2">
                 <Label className="text-xs text-muted-foreground">Sizes</Label>
+                {itemErrors.sizes && <p className="text-xs text-destructive">{itemErrors.sizes}</p>}
                 {form.sizes.map((size, i) => <div key={i} className="rounded-lg border border-border p-2.5 space-y-2">
                     <div className="flex items-center gap-2">
                       <Input
@@ -735,7 +766,10 @@ export default function MenuPage() {
       {
     /* Add category dialog */
   }
-      <Dialog open={catDialogOpen} onOpenChange={setCatDialogOpen}>
+      <Dialog open={catDialogOpen} onOpenChange={(open) => {
+        setCatDialogOpen(open);
+        if (!open) setCatErrors({});
+      }}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle>Add Category</DialogTitle>
@@ -745,12 +779,16 @@ export default function MenuPage() {
               <Label>Category name</Label>
               <Input
     value={newCatName}
-    onChange={(e) => setNewCatName(e.target.value)}
+    onChange={(e) => {
+      setNewCatName(e.target.value);
+      if (catErrors.name) setCatErrors({ ...catErrors, name: "" });
+    }}
     placeholder="Drinks, Snacks, Accessories…"
     onKeyDown={(e) => {
       if (e.key === "Enter") saveCategory();
     }}
   />
+              {catErrors.name && <p className="text-xs text-destructive">{catErrors.name}</p>}
             </div>
             {categories.length > 0 && <div className="space-y-1">
                 <Label className="text-xs text-muted-foreground">Existing categories</Label>

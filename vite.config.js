@@ -2,12 +2,15 @@ import path from "path";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { inspectAttr } from "kimi-plugin-inspect-react";
+import { tr } from "date-fns/locale/tr";
 
 export default defineConfig({
   base: "/",
   plugins: [inspectAttr(), react()],
   server: {
-    port: 3e3
+    host: true,
+    port: 3e3,
+    allowedHosts: true
   },
   resolve: {
     alias: {

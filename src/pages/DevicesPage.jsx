@@ -16,6 +16,7 @@ import ActiveSessionBody from "@/components/ActiveSessionBody";
 import { startAlarm, stopAlarm } from "@/utils/alarm";
 import { fmtClock, fmtMoney, fmtTime, round2, dateId } from "@/utils/format";
 import PageHeader from "@/components/PageHeader";
+import DevicesPageSkeleton from "@/components/skeletons/DevicesPageSkeleton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -43,13 +44,13 @@ import {
 } from "@/components/icons";
 const itemsTotal = (items) => round2(items.reduce((s, i) => s + i.sellingPrice * i.qty, 0));
 export default function DevicesPage() {
-  const { data: devices } = useCollection("devices");
-  const { data: allSessions } = useCollection(
+  const { data: devices, loading: devicesLoading } = useCollection("devices");
+  const { data: allSessions, loading: sessionsLoading } = useCollection(
     "sessions",
     "startTime",
     "desc"
   );
-  const { data: menu } = useCollection("menuItems");
+  const { data: menu, loading: menuLoading } = useCollection("menuItems");
   const { user } = useAuth();
   const { activeShift, shifts, isOpen, loading } = useShift();
   const readOnly = !isOpen && shifts.some((s) => s.checkOut === null);
@@ -74,7 +75,7 @@ export default function DevicesPage() {
       if (now >= end && !alarmedRef.current.has(s.id)) {
         alarmedRef.current.add(s.id);
         setAlarmSession(s.id);
-        startAlarm(s.id, s.deviceName);
+        try { startAlarm(s.id, s.deviceName); } catch {}
       }
     }
     document.title = alarmSession ? "\uD83D\uDD14 Timer ended!" : "Sniper PS";
@@ -83,6 +84,14 @@ export default function DevicesPage() {
     stopAlarm();
     setAlarmSession(null);
   };
+  const stopTimer = async (session) => {
+    if (!db) return;
+    await updateDoc(doc(db, "sessions", session.id), {
+      timerMode: "open",
+      durationMinutes: null
+    });
+    dismissAlarm();
+  };
   const [formOpen, setFormOpen] = useState(false);
   const [form, setForm] = useState({
     name: "",
@@ -90,8 +99,15 @@ export default function DevicesPage() {
     isMulti: false,
     multiPrice: ""
   });
+  const [deviceErrors, setDeviceErrors] = useState({});
   const saveDevice = async () => {
-    if (!db || !form.name.trim()) return;
+    const errs = {};
+    if (!form.name.trim()) errs.name = "Device name is required";
+    if (form.singlePrice === "" || Number(form.singlePrice) < 0) errs.singlePrice = "Single price is required";
+    if (form.isMulti && (form.multiPrice === "" || Number(form.multiPrice) < 0)) errs.multiPrice = "Multi price is required";
+    setDeviceErrors(errs);
+    if (Object.keys(errs).length > 0) return;
+    if (!db) return;
     await addDoc(collection(db, "devices"), {
       name: form.name.trim(),
       singlePricePerHour: Number(form.singlePrice) || 0,
@@ -119,7 +135,12 @@ export default function DevicesPage() {
   const [timerMode, setTimerMode] = useState("open");
   const [duration, setDuration] = useState("60");
   const [customerName, setCustomerName] = useState("");
+  const [sessionErrors, setSessionErrors] = useState({});
   const startSession = async () => {
+    const errs = {};
+    if (timerMode === "countdown" && (!duration || Number(duration) < 1)) errs.duration = "Duration is required";
+    setSessionErrors(errs);
+    if (Object.keys(errs).length > 0) return;
     if (!db || !startDevice || !isOpen) return;
     const pricePerHour = sessType === "multi" ? startDevice.multiPricePerHour ?? 0 : startDevice.singlePricePerHour;
     await addDoc(collection(db, "sessions"), {
@@ -188,17 +209,28 @@ export default function DevicesPage() {
   };
   const [editTimerSession, setEditTimerSession] = useState(null);
   const [editDuration, setEditDuration] = useState("");
+  const [editTimerMode, setEditTimerMode] = useState("edit");
+  const [editTimerAddAmount, setEditTimerAddAmount] = useState("");
   const openEditTimer = (session) => {
     setEditTimerSession(session);
     setEditDuration(String(session.durationMinutes ?? 60));
+    setEditTimerMode("edit");
+    setEditTimerAddAmount("30");
+    setEditTimerError("");
   };
   const confirmEditTimer = async () => {
     if (!db || !editTimerSession) return;
-    const newDur = Math.max(1, Number(editDuration) || 1);
     const elapsed = (Date.now() - editTimerSession.startTime) / 6e4;
-    if (elapsed > newDur) {
-      setEditTimerError("The time entered is less than the time already elapsed.");
-      return;
+    let newDur;
+    if (editTimerMode === "add") {
+      const addMin = Math.max(1, Number(editTimerAddAmount) || 1);
+      newDur = Math.ceil(elapsed) + addMin;
+    } else {
+      newDur = Math.max(1, Number(editDuration) || 1);
+      if (elapsed > newDur) {
+        setEditTimerError("The time entered is less than the time already elapsed.");
+        return;
+      }
     }
     await updateDoc(doc(db, "sessions", editTimerSession.id), {
       durationMinutes: newDur
@@ -274,6 +306,7 @@ export default function DevicesPage() {
       });
     }
   }, [devices, activeSessions]);
+  if (devicesLoading) return <DevicesPageSkeleton />;
   return <div>
       <PageHeader
     title="Devices"
@@ -342,6 +375,7 @@ export default function DevicesPage() {
       onCheckout={() => setCheckoutSession(session)}
       onEditTimer={() => openEditTimer(session)}
       onCancel={(s) => setCancelSession(s)}
+      onStopTimer={() => stopTimer(session)}
       bill={billFor(session, now)}
       readOnly={readOnly}
       checkedInName={checkedInName}
@@ -398,7 +432,10 @@ export default function DevicesPage() {
       {
     /* Add device dialog */
   }
-      <Dialog open={formOpen} onOpenChange={setFormOpen}>
+      <Dialog open={formOpen} onOpenChange={(open) => {
+        setFormOpen(open);
+        if (!open) setDeviceErrors({});
+      }}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle>Add device</DialogTitle>
@@ -408,9 +445,13 @@ export default function DevicesPage() {
               <Label>Name</Label>
               <Input
     value={form.name}
-    onChange={(e) => setForm({ ...form, name: e.target.value })}
+    onChange={(e) => {
+      setForm({ ...form, name: e.target.value });
+      if (deviceErrors.name) setDeviceErrors({ ...deviceErrors, name: "" });
+    }}
     placeholder="PS5 Screen 1, Billiard table…"
   />
+              {deviceErrors.name && <p className="text-xs text-destructive">{deviceErrors.name}</p>}
             </div>
             <div className="space-y-1">
               <Label>Single mode price / hour</Label>
@@ -419,8 +460,12 @@ export default function DevicesPage() {
     min="0"
     step="0.01"
     value={form.singlePrice}
-    onChange={(e) => setForm({ ...form, singlePrice: e.target.value })}
+    onChange={(e) => {
+      setForm({ ...form, singlePrice: e.target.value });
+      if (deviceErrors.singlePrice) setDeviceErrors({ ...deviceErrors, singlePrice: "" });
+    }}
   />
+              {deviceErrors.singlePrice && <p className="text-xs text-destructive">{deviceErrors.singlePrice}</p>}
             </div>
             <label className="flex items-center gap-2 text-sm">
               <Checkbox
@@ -436,8 +481,12 @@ export default function DevicesPage() {
     min="0"
     step="0.01"
     value={form.multiPrice}
-    onChange={(e) => setForm({ ...form, multiPrice: e.target.value })}
+    onChange={(e) => {
+      setForm({ ...form, multiPrice: e.target.value });
+      if (deviceErrors.multiPrice) setDeviceErrors({ ...deviceErrors, multiPrice: "" });
+    }}
   />
+                {deviceErrors.multiPrice && <p className="text-xs text-destructive">{deviceErrors.multiPrice}</p>}
               </div>}
           </div>
           <DialogFooter>
@@ -451,7 +500,10 @@ export default function DevicesPage() {
       {
     /* Start session dialog — customer name first */
   }
-      <Dialog open={!!startDevice} onOpenChange={() => setStartDevice(null)}>
+      <Dialog open={!!startDevice} onOpenChange={() => {
+        setStartDevice(null);
+        setSessionErrors({});
+      }}>
         <DialogContent className="max-w-sm" showCloseButton={false}>
           <div className="relative flex items-start gap-3 pt-2">
             <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-primary/10">
@@ -529,9 +581,13 @@ export default function DevicesPage() {
     min="1"
     step="1"
     value={duration}
-    onChange={(e) => setDuration(e.target.value)}
+    onChange={(e) => {
+      setDuration(e.target.value);
+      if (sessionErrors.duration) setSessionErrors({ ...sessionErrors, duration: "" });
+    }}
     placeholder="Custom minutes"
   />
+                {sessionErrors.duration && <p className="text-xs text-destructive">{sessionErrors.duration}</p>}
               </div>}
             <p className="text-xs text-muted-foreground">
               Rate:{" "}
@@ -705,41 +761,85 @@ export default function DevicesPage() {
   >
         <DialogContent className="max-w-xs">
           <DialogHeader>
-            <DialogTitle>Edit Timer: {editTimerSession?.deviceName}</DialogTitle>
+            <DialogTitle>Timer: {editTimerSession?.deviceName}</DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
             {editTimerSession && <p className="text-xs text-muted-foreground">
                 Started at {fmtTime(editTimerSession.startTime)}.{" "}
                 Elapsed: {fmtClock(now - editTimerSession.startTime)}.
               </p>}
-            <div className="space-y-1.5">
-              <Label>New total duration (minutes)</Label>
-              <div className="grid grid-cols-5 gap-2">
-                {[15, 30, 60, 90, 120].map((m) => <button
-    key={m}
-    type="button"
-    onClick={() => setEditDuration(String(m))}
-    className={`rounded-lg border px-2 py-2 text-xs font-semibold transition-colors ${editDuration === String(m) ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card text-foreground hover:bg-muted"}`}
-  >
-                    {m}m
-                  </button>)}
-              </div>
-              <Input
-    type="number"
-    min="1"
-    step="1"
-    value={editDuration}
-    onChange={(e) => setEditDuration(e.target.value)}
-    placeholder="Custom minutes"
-  />
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => { setEditTimerMode("edit"); setEditTimerError(""); }}
+                className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${editTimerMode === "edit" ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card text-foreground hover:bg-muted"}`}
+              >
+                <Pencil className="mr-1 inline h-3 w-3" /> Edit duration
+              </button>
+              <button
+                type="button"
+                onClick={() => { setEditTimerMode("add"); setEditTimerError(""); }}
+                className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${editTimerMode === "add" ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card text-foreground hover:bg-muted"}`}
+              >
+                <Plus className="mr-1 inline h-3 w-3" /> Add time
+              </button>
             </div>
+            {editTimerMode === "edit" ? (
+              <div className="space-y-1.5">
+                <Label>New total duration (minutes)</Label>
+                <div className="grid grid-cols-5 gap-2">
+                  {[15, 30, 60, 90, 120].map((m) => <button
+      key={m}
+      type="button"
+      onClick={() => setEditDuration(String(m))}
+      className={`rounded-lg border px-2 py-2 text-xs font-semibold transition-colors ${editDuration === String(m) ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card text-foreground hover:bg-muted"}`}
+    >
+                      {m}m
+                    </button>)}
+                </div>
+                <Input
+      type="number"
+      min="1"
+      step="1"
+      value={editDuration}
+      onChange={(e) => setEditDuration(e.target.value)}
+      placeholder="Custom minutes"
+    />
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <Label>Minutes to add</Label>
+                <div className="grid grid-cols-5 gap-2">
+                  {[15, 30, 60, 90, 120].map((m) => <button
+      key={m}
+      type="button"
+      onClick={() => setEditTimerAddAmount(String(m))}
+      className={`rounded-lg border px-2 py-2 text-xs font-semibold transition-colors ${editTimerAddAmount === String(m) ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card text-foreground hover:bg-muted"}`}
+    >
+                      +{m}m
+                    </button>)}
+                </div>
+                <Input
+      type="number"
+      min="1"
+      step="1"
+      value={editTimerAddAmount}
+      onChange={(e) => setEditTimerAddAmount(e.target.value)}
+      placeholder="Custom minutes"
+    />
+              </div>
+            )}
             {editTimerError && <p className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
                 {editTimerError}
               </p>}
           </div>
           <DialogFooter>
             <Button onClick={confirmEditTimer} className="w-full">
-              <Pencil className="mr-1 h-4 w-4" /> Update timer
+              {editTimerMode === "edit" ? (
+                <><Pencil className="mr-1 h-4 w-4" /> Update timer</>
+              ) : (
+                <><Plus className="mr-1 h-4 w-4" /> Add time</>
+              )}
             </Button>
           </DialogFooter>
         </DialogContent>
