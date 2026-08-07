@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { useNavigate } from "react-router";
 import {
   addDoc,
   collection,
@@ -39,9 +40,11 @@ import {
   MapPin,
   Camera,
   Loader2,
-  Pencil
+  Pencil,
+  Gamepad2
 } from "@/components/icons";
 export default function ProfilePage() {
+  const navigate = useNavigate();
   const { employee, logout, refreshEmployee } = useAuth();
   const { activeShift, shifts, isOpen, loading: shiftLoading } = useShift();
   const { isOnline } = useOnlineStatus();
@@ -355,6 +358,15 @@ export default function ProfilePage() {
           Check-in requires GPS within {ALLOWED_RADIUS_METERS} m of the venue.
         </p>
       </div>
+
+      <Button
+    variant="outline"
+    className="mt-4 w-full"
+    onClick={() => navigate("/download")}
+  >
+        <Gamepad2 className="mr-2 h-4 w-4" />
+        Install app / Updates
+      </Button>
 
       <Button
     variant="outline"
