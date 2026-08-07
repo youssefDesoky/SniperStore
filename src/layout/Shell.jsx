@@ -6,6 +6,7 @@ import { Loader2 } from "@/components/icons";
 import useOnlineStatus from "@/hooks/useOnlineStatus";
 import OfflineBanner from "@/components/OfflineBanner";
 import OfflineLockOverlay from "@/components/OfflineLockOverlay";
+import { Toaster } from "@/components/ui/sonner";
 import useActiveSessionNotifications from "@/hooks/useActiveSessionNotifications";
 import { useEffect } from "react";
 import { useNavigate } from "react-router";
@@ -30,6 +31,7 @@ export default function Shell() {
   if (!user) return <LoginPage />;
 
   return <div className="flex min-h-dvh bg-background text-foreground">
+      <Toaster position="top-center" />
       <OfflineLockOverlay visible={isOfflineTooLong} />
       <BottomNav isOnline={isOnline} />
       <main className="mx-auto w-full max-w-lg px-4 pb-28 pt-4 md:ml-20 md:max-w-2xl md:px-6 lg:mx-auto lg:max-w-4xl xl:max-w-5xl">

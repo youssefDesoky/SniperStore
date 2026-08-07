@@ -13,10 +13,23 @@ export default function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
   const loadEmployee = async (u) => {
     if (!db) return;
-    const snap = await getDoc(doc(db, "employees", u.uid));
-    if (snap.exists()) {
-      setEmployee({ uid: u.uid, ...snap.data() });
-    } else {
+    try {
+      const snap = await getDoc(doc(db, "employees", u.uid));
+      if (snap.exists()) {
+        setEmployee({ uid: u.uid, ...snap.data() });
+      } else {
+        setEmployee({
+          uid: u.uid,
+          name: u.email?.split("@")[0] ?? "Employee",
+          address: "",
+          phone: "",
+          photoURL: "",
+          role: "employee",
+          createdAt: Date.now()
+        });
+      }
+    } catch (err) {
+      console.error("[AuthProvider] Failed to load employee:", err);
       setEmployee({
         uid: u.uid,
         name: u.email?.split("@")[0] ?? "Employee",
@@ -33,11 +46,16 @@ export default function AuthProvider({ children }) {
       setLoading(false);
       return;
     }
-    const unsub = onAuthStateChanged(auth, async (u) => {
+    const unsub = onAuthStateChanged(auth, (u) => {
       setUser(u);
-      if (u) await loadEmployee(u);
-      else setEmployee(null);
-      setLoading(false);
+      (async () => {
+        try {
+          if (u) await loadEmployee(u);
+          else setEmployee(null);
+        } finally {
+          setLoading(false);
+        }
+      })();
     });
     return unsub;
   }, []);

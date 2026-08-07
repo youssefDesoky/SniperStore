@@ -24,6 +24,7 @@ import {
   DialogFooter
 } from "@/components/ui/dialog";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
+import { toast } from "sonner";
 import {
   Select,
   SelectContent,
@@ -145,16 +146,21 @@ export default function MenuPage() {
     if (!db) return;
     const name = newCatName.trim();
     if (categories.includes(name)) {
+      toast.info(`"${name}" already exists`);
       setNewCatName("");
-      setCatDialogOpen(false);
       return;
     }
-    await addDoc(collection(db, "menuCategories"), {
-      name,
-      createdAt: Date.now()
-    });
-    setNewCatName("");
-    setCatDialogOpen(false);
+    try {
+      await addDoc(collection(db, "menuCategories"), {
+        name,
+        createdAt: Date.now()
+      });
+      toast.success(`Category "${name}" added`);
+      setNewCatName("");
+    } catch (e) {
+      console.error("[MenuPage] Failed to add category:", e);
+      toast.error(`Could not add category: ${e.message || "Unknown error"}`);
+    }
   };
   const removeCategory = async (cat) => {
     if (!db) return;
@@ -162,8 +168,14 @@ export default function MenuPage() {
   };
   const confirmRemoveCategory = async () => {
     if (!db || !confirmCat) return;
-    await deleteDoc(doc(db, "menuCategories", confirmCat.id));
-    setConfirmCat(null);
+    try {
+      await deleteDoc(doc(db, "menuCategories", confirmCat.id));
+    } catch (e) {
+      console.error("[MenuPage] Failed to delete category:", e);
+      toast.error(`Could not delete category: ${e.message || "Unknown error"}`);
+    } finally {
+      setConfirmCat(null);
+    }
   };
   const remove = async (item) => {
     if (!db) return;
@@ -171,8 +183,14 @@ export default function MenuPage() {
   };
   const confirmRemoveItem = async () => {
     if (!db || !confirmItem) return;
-    await deleteDoc(doc(db, "menuItems", confirmItem.id));
-    setConfirmItem(null);
+    try {
+      await deleteDoc(doc(db, "menuItems", confirmItem.id));
+    } catch (e) {
+      console.error("[MenuPage] Failed to delete item:", e);
+      toast.error(`Could not delete item: ${e.message || "Unknown error"}`);
+    } finally {
+      setConfirmItem(null);
+    }
   };
   const resolvePricing = (item, sizeName) => {
     if (sizeName && item.hasSizes) {

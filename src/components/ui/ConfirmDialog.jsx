@@ -1,4 +1,5 @@
 import { useEffect, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { AlertTriangle, XCircle, CheckCircle, Info, X } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 const variantConfig = {
@@ -58,8 +59,12 @@ export default function ConfirmDialog({
   }, [isOpen, handleClose]);
   if (!isOpen) return null;
   const config = variantConfig[variant];
-  return <div
-    className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm animate-in fade-in-0 duration-200"
+  return createPortal(
+    <div
+    className="pointer-events-auto fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm animate-in fade-in-0 duration-200"
+    onPointerDown={(e) => e.stopPropagation()}
+    onMouseDown={(e) => e.stopPropagation()}
+    onFocus={(e) => e.stopPropagation()}
     onClick={(e) => {
       if (e.target === e.currentTarget && !preventCloseOnOverlayClick) handleClose();
     }}
@@ -105,5 +110,7 @@ export default function ConfirmDialog({
           </div>
         </div>
       </div>
-    </div>;
+    </div>,
+    document.body
+  );
 }
