@@ -6,10 +6,22 @@ import { Loader2 } from "@/components/icons";
 import useOnlineStatus from "@/hooks/useOnlineStatus";
 import OfflineBanner from "@/components/OfflineBanner";
 import OfflineLockOverlay from "@/components/OfflineLockOverlay";
+import useActiveSessionNotifications from "@/hooks/useActiveSessionNotifications";
+import { useEffect } from "react";
+import { useNavigate } from "react-router";
 
 export default function Shell() {
   const { user, loading } = useAuth();
   const { isOnline, isOfflineTooLong } = useOnlineStatus();
+  const navigate = useNavigate();
+  useActiveSessionNotifications(Boolean(user));
+  useEffect(() => {
+    const onNavigate = (e) => {
+      navigate(e.detail ?? "/");
+    };
+    window.addEventListener("sniper:navigate", onNavigate);
+    return () => window.removeEventListener("sniper:navigate", onNavigate);
+  }, [navigate]);
   if (loading) {
     return <div className="flex min-h-dvh items-center justify-center bg-background">
         <Loader2 className="h-8 w-8 animate-spin text-primary" />

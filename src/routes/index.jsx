@@ -4,6 +4,7 @@ import MenuPage from "@/pages/MenuPage";
 import TournamentsPage from "@/pages/TournamentsPage";
 import StatsPage from "@/pages/StatsPage";
 import ProfilePage from "@/pages/ProfilePage";
+import DownloadPage from "@/pages/DownloadPage";
 export default function AppRoutes() {
   return (
     <Routes>
@@ -12,6 +13,7 @@ export default function AppRoutes() {
       <Route path="/tournaments" element={<TournamentsPage />} />
       <Route path="/stats" element={<StatsPage />} />
       <Route path="/profile" element={<ProfilePage />} />
+      <Route path="/download" element={<DownloadPage />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );

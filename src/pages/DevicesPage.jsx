@@ -13,8 +13,20 @@ import useShift from "@/hooks/useShift";
 import useAuth from "@/hooks/useAuth";
 import useNow from "@/hooks/useNow";
 import ActiveSessionBody from "@/components/ActiveSessionBody";
-import { startAlarm, stopAlarm } from "@/utils/alarm";
+import {
+  startAlarm,
+  stopAlarm,
+  scheduleAlarm,
+  cancelAlarm,
+  requestNotificationPermission
+} from "@/utils/alarm";
 import { fmtClock, fmtMoney, fmtTime, round2, dateId } from "@/utils/format";
+import {
+  checkoutSession as checkoutSessionAction,
+  cancelSession as cancelSessionAction,
+  billFor,
+  itemsTotal
+} from "@/utils/sessionActions";
 import PageHeader from "@/components/PageHeader";
 import DevicesPageSkeleton from "@/components/skeletons/DevicesPageSkeleton";
 import { Button } from "@/components/ui/button";
@@ -42,7 +54,6 @@ import {
   X,
   Pencil
 } from "@/components/icons";
-const itemsTotal = (items) => round2(items.reduce((s, i) => s + i.sellingPrice * i.qty, 0));
 export default function DevicesPage() {
   const { data: devices, loading: devicesLoading } = useCollection("devices");
   const { data: allSessions, loading: sessionsLoading } = useCollection(
@@ -82,6 +93,7 @@ export default function DevicesPage() {
   }, [now, activeSessions, alarmSession]);
   const dismissAlarm = () => {
     stopAlarm();
+    if (alarmSession) cancelAlarm(alarmSession);
     setAlarmSession(null);
   };
   const stopTimer = async (session) => {
@@ -90,6 +102,7 @@ export default function DevicesPage() {
       timerMode: "open",
       durationMinutes: null
     });
+    cancelAlarm(session.id);
     dismissAlarm();
   };
   const [formOpen, setFormOpen] = useState(false);
@@ -143,15 +156,17 @@ export default function DevicesPage() {
     if (Object.keys(errs).length > 0) return;
     if (!db || !startDevice || !isOpen) return;
     const pricePerHour = sessType === "multi" ? startDevice.multiPricePerHour ?? 0 : startDevice.singlePricePerHour;
-    await addDoc(collection(db, "sessions"), {
+    const startTime = Date.now();
+    const durationMinutes = timerMode === "countdown" ? Math.max(1, Number(duration) || 60) : null;
+    const docRef = await addDoc(collection(db, "sessions"), {
       deviceId: startDevice.id,
       deviceName: startDevice.name,
       customerName: customerName.trim(),
       type: sessType,
       pricePerHour,
       timerMode,
-      startTime: Date.now(),
-      durationMinutes: timerMode === "countdown" ? Math.max(1, Number(duration) || 60) : null,
+      startTime,
+      durationMinutes,
       items: [],
       status: "active",
       shiftId: dateId(),
@@ -162,6 +177,14 @@ export default function DevicesPage() {
       paidAt: null
     });
     await updateDoc(doc(db, "devices", startDevice.id), { status: "active" });
+    await requestNotificationPermission();
+    if (timerMode === "countdown") {
+      await scheduleAlarm({
+        id: docRef.id,
+        deviceName: startDevice.name,
+        endAt: startTime + durationMinutes * 6e4
+      });
+    }
     setStartDevice(null);
     setCustomerName("");
   };
@@ -235,35 +258,23 @@ export default function DevicesPage() {
     await updateDoc(doc(db, "sessions", editTimerSession.id), {
       durationMinutes: newDur
     });
+    await cancelAlarm(editTimerSession.id);
+    if (editTimerSession.startTime + newDur * 6e4 > Date.now()) {
+      await scheduleAlarm({
+        id: editTimerSession.id,
+        deviceName: editTimerSession.deviceName,
+        endAt: editTimerSession.startTime + newDur * 6e4
+      });
+    }
     setEditTimerSession(null);
   };
   const [editTimerError, setEditTimerError] = useState("");
   const [checkoutSession, setCheckoutSession] = useState(null);
-  const billFor = (s, at) => {
-    const elapsedMin = (at - s.startTime) / 6e4;
-    const billedMinutes = Math.max(
-      1,
-      Math.ceil(
-        s.timerMode === "countdown" && s.durationMinutes ? Math.min(elapsedMin, s.durationMinutes) : elapsedMin
-      )
-    );
-    const timeTotal = round2(billedMinutes / 60 * s.pricePerHour);
-    const itemsT = itemsTotal(s.items);
-    return { billedMinutes, timeTotal, itemsT, total: round2(timeTotal + itemsT) };
-  };
   const confirmCheckout = async () => {
     if (!db || !checkoutSession) return;
     const s = checkoutSession;
-    const bill = billFor(s, Date.now());
-    await updateDoc(doc(db, "sessions", s.id), {
-      status: "paid",
-      paidAt: Date.now(),
-      billedMinutes: bill.billedMinutes,
-      timeTotal: bill.timeTotal,
-      itemsTotal: bill.itemsT,
-      total: bill.total
-    });
-    await updateDoc(doc(db, "devices", s.deviceId), { status: "available" });
+    await checkoutSessionAction(s.id);
+    cancelAlarm(s.id);
     if (alarmSession === s.id) dismissAlarm();
     setCheckoutSession(null);
   };
@@ -271,18 +282,7 @@ export default function DevicesPage() {
   const confirmCancelSession = async () => {
     if (!db || !cancelSession) return;
     const s = cancelSession;
-    await runTransaction(db, async (tx) => {
-      for (const item of s.items) {
-        const itemRef = doc(db, "menuItems", item.itemId);
-        const snap = await tx.get(itemRef);
-        if (snap.exists()) {
-          const currentStock = snap.data()?.stock ?? 0;
-          tx.update(itemRef, { stock: currentStock + item.qty });
-        }
-      }
-      tx.delete(doc(db, "sessions", s.id));
-    });
-    await updateDoc(doc(db, "devices", s.deviceId), { status: "available" });
+    await cancelSessionAction(s.id);
     if (alarmSession === s.id) dismissAlarm();
     setCancelSession(null);
   };

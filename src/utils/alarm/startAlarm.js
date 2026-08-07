@@ -1,6 +1,7 @@
 import stopAlarm from "./stopAlarm";
 import { setCtx, setBuffer, getListener, setListener } from "./state";
 import { sendNotification } from "./sendNotification";
+import { isScheduledNatively } from "./native";
 function playAudio(ctx, buf) {
   const play = () => {
     if (!ctx) return;
@@ -25,6 +26,7 @@ function loadAndPlay(ctx) {
 }
 export default function startAlarm(id, deviceName) {
   stopAlarm();
+  if (isScheduledNatively(id)) return;
   sendNotification(id, "Timer ended", `${deviceName} session time is up!`);
   if (document.visibilityState === "hidden") {
     const listener = () => {
