@@ -1,5 +1,5 @@
 /* Minimal offline-first service worker for the PWA shell. */
-const CACHE = 'sniper-shell-v2';
+const CACHE = 'sniper-shell-v3';
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
 
 
@@ -87,9 +87,7 @@ self.addEventListener('fetch', (event) => {
         return res;
       })
       .catch(() =>
-        caches.match(request).then(
-          (cached) => cached || caches.match('/index.html'),
-        ),
+        caches.match(request),
       ),
   );
 });
