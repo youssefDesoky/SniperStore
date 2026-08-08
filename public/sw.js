@@ -1,6 +1,6 @@
 /* Minimal offline-first service worker for the PWA shell. */
-const CACHE = 'gamezone-shell-v1';
-const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
+const CACHE = 'sniper-shell-v2';
+const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
 
 
 self.addEventListener('install', (event) => {
@@ -20,6 +20,12 @@ self.addEventListener('activate', (event) => {
       ),
   );
   self.clients.claim();
+});
+
+
+// Let the page force this worker to take over (used to update builds).
+self.addEventListener('message', (event) => {
+  if (event.data?.type === 'SKIP_WAITING') self.skipWaiting();
 });
 
 
@@ -55,11 +61,27 @@ self.addEventListener('fetch', (event) => {
   // Never cache Firebase traffic — Firestore handles its own offline cache.
   if (/googleapis|firebase|firestore|gstatic/.test(request.url)) return;
 
+  // Navigations: always hit the network while online, never a stale cached page.
+  if (request.mode === 'navigate') {
+    event.respondWith(
+      fetch(request)
+        .then((res) => {
+          if (!res.ok) throw new Error('bad navigation response');
+          const copy = res.clone();
+          caches.open(CACHE).then((cache) => cache.put(request, copy));
+          return res;
+        })
+        .catch(() =>
+          caches.match('/index.html').then((cached) => cached || caches.match(request)),
+        ),
+    );
+    return;
+  }
 
   event.respondWith(
     fetch(request)
       .then((res) => {
-        if (!res.ok || res.status === 206) return caches.match(request).then((cached) => cached || caches.match('/index.html'));
+        if (!res.ok || res.status === 206) throw new Error('bad asset response');
         const copy = res.clone();
         caches.open(CACHE).then((cache) => cache.put(request, copy));
         return res;
