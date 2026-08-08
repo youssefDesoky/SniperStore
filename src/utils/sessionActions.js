@@ -8,12 +8,16 @@ export const itemsTotal = (items) => round2(items.reduce((s, i) => s + i.selling
 
 export const billFor = (s, at) => {
   const elapsedMin = (at - s.startTime) / 6e4;
-  const billedMinutes = Math.max(
+  const baseMinutes = Math.max(
     1,
     Math.ceil(
       s.timerMode === "countdown" && s.durationMinutes ? Math.min(elapsedMin, s.durationMinutes) : elapsedMin
     )
   );
+  let billedMinutes = baseMinutes;
+  if (s.timerMode === "open" && s.pricePerHour > 0) {
+    billedMinutes = Math.max(30, baseMinutes);
+  }
   const timeTotal = round2((billedMinutes / 60) * s.pricePerHour);
   const itemsT = itemsTotal(s.items);
   return { billedMinutes, timeTotal, itemsT, total: round2(timeTotal + itemsT) };

@@ -4,8 +4,9 @@ import {
   collection,
   deleteDoc,
   doc,
-  runTransaction,
-  updateDoc
+  getDoc,
+  updateDoc,
+  writeBatch
 } from "firebase/firestore";
 import { db } from "@/config/firebase";
 import useCollection from "@/hooks/useCollection";
@@ -21,6 +22,7 @@ import {
   requestNotificationPermission
 } from "@/utils/alarm";
 import { fmtClock, fmtMoney, fmtTime, round2, dateId } from "@/utils/format";
+import { toast } from "sonner";
 import {
   checkoutSession as checkoutSessionAction,
   cancelSession as cancelSessionAction,
@@ -43,6 +45,7 @@ import {
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import {
   Plus,
+  Minus,
   Trash2,
   Play,
   CheckCircle,
@@ -116,6 +119,7 @@ export default function DevicesPage() {
   const saveDevice = async () => {
     const errs = {};
     if (!form.name.trim()) errs.name = "Device name is required";
+    else if (devices.some((d) => d.name.toLowerCase() === form.name.trim().toLowerCase())) errs.name = "A device with this name already exists";
     if (form.singlePrice === "" || Number(form.singlePrice) < 0) errs.singlePrice = "Single price is required";
     if (form.isMulti && (form.multiPrice === "" || Number(form.multiPrice) < 0)) errs.multiPrice = "Multi price is required";
     setDeviceErrors(errs);
@@ -189,46 +193,148 @@ export default function DevicesPage() {
     setCustomerName("");
   };
   const [billSession, setBillSession] = useState(null);
+  const [billOriginalItems, setBillOriginalItems] = useState([]);
   const [billItemTarget, setBillItemTarget] = useState(null);
   const [billItemQty, setBillItemQty] = useState(1);
-  const addItemToSession = async (session, item, sizeName) => {
-    if (!db) return;
+  const openBillDialog = (session) => {
+    setBillOriginalItems(session.items ?? []);
+    setBillItemTarget(null);
+    setBillItemQty(1);
+    setBillSession(session);
+  };
+  const addItemToSession = (session, item, sizeName) => {
+    if (!session) return;
     const size = sizeName && item.hasSizes ? item.sizes.find((s) => s.name === sizeName) : null;
     const sp = size ? size.sellingPrice : item.sellingPrice;
     const pp = size ? size.purchasePrice : item.purchasePrice;
     const ac = size ? size.additionalCosts : item.additionalCosts;
     const itemName = size ? `${item.name} (${size.name})` : item.name;
     const itemKey = size ? `${item.id}__${size.name}` : item.id;
-    await runTransaction(db, async (tx) => {
-      const itemRef = doc(db, "menuItems", item.id);
-      const sessRef = doc(db, "sessions", session.id);
-      const [itemSnap, sessSnap] = await Promise.all([
-        tx.get(itemRef),
-        tx.get(sessRef)
-      ]);
-      const stock = itemSnap.data()?.stock ?? 0;
-      if (stock < 1) throw new Error("Out of stock");
-      const items = sessSnap.data()?.items ?? [];
+    const newItem = {
+      itemId: item.id,
+      name: itemName,
+      sizeName,
+      qty: billItemQty,
+      sellingPrice: sp,
+      purchasePrice: pp,
+      additionalCosts: ac
+    };
+    setBillSession((s) => {
+      if (!s || s.id !== session.id) return s;
+      const items = s.items ?? [];
       const idx = items.findIndex(
         (i) => sizeName ? `${i.itemId}__${i.sizeName}` === itemKey : i.itemId === item.id && !i.sizeName
       );
       const next = idx >= 0 ? items.map((i, n) => n === idx ? { ...i, qty: i.qty + billItemQty } : i) : [
         ...items,
-        {
-          itemId: item.id,
-          name: itemName,
-          sizeName,
-          qty: billItemQty,
-          sellingPrice: sp,
-          purchasePrice: pp,
-          additionalCosts: ac
-        }
+        newItem
       ];
-      tx.update(itemRef, { stock: stock - billItemQty });
-      tx.update(sessRef, { items: next });
+      return { ...s, items: next };
     });
     setBillItemTarget(null);
     setBillItemQty(1);
+  };
+  const changeSessionItemQty = (session, target, delta) => {
+    if (!session) return;
+    const key = target.sizeName ? `${target.itemId}__${target.sizeName}` : target.itemId;
+    setBillSession((s) => {
+      if (!s || s.id !== session.id) return s;
+      const items = s.items ?? [];
+      const idx = items.findIndex(
+        (i) => (i.sizeName ? `${i.itemId}__${i.sizeName}` : i.itemId) === key
+      );
+      if (idx < 0) return s;
+      const it = items[idx];
+      const nextQty = it.qty + delta;
+      const next = nextQty > 0
+        ? items.map((i, n) => (n === idx ? { ...i, qty: nextQty } : i))
+        : items.filter((_, n) => n !== idx);
+      return { ...s, items: next };
+    });
+  };
+  const billKey = (i) => (i.sizeName ? `${i.itemId}__${i.sizeName}` : i.itemId);
+  const itemDeltas = (prevItems, nextItems) => {
+    const map = new Map();
+    const bump = (i, sign) => {
+      if (!map.has(i.itemId)) map.set(i.itemId, new Map());
+      const m = map.get(i.itemId);
+      const key = i.sizeName ?? null;
+      m.set(key, (m.get(key) ?? 0) + sign * i.qty);
+    };
+    prevItems.forEach((i) => bump(i, -1));
+    nextItems.forEach((i) => bump(i, 1));
+    return map;
+  };
+  const saveBillItems = async () => {
+    const session = billSession;
+    if (!session || !db) return;
+    const prevItems = billOriginalItems ?? session.items ?? [];
+    const nextItems = session.items ?? prevItems;
+    if (JSON.stringify(prevItems) === JSON.stringify(nextItems)) {
+      setBillSession(null);
+      setBillItemTarget(null);
+      return;
+    }
+    const deltas = itemDeltas(prevItems, nextItems);
+    try {
+      const batch = writeBatch(db);
+      for (const [itemId, sizeMap] of deltas) {
+        const itemRef = doc(db, "menuItems", itemId);
+        const itemSnap = await getDoc(itemRef);
+        if (!itemSnap.exists()) continue;
+        const data = itemSnap.data() ?? {};
+        const hasSizes = !!data.hasSizes && Array.isArray(data.sizes);
+        if (hasSizes) {
+          const sizes = (data.sizes ?? []).map((s) => ({ ...s }));
+          for (const [sizeName, delta] of sizeMap) {
+            if (sizeName === null) continue;
+            const idx = sizes.findIndex((s) => s.name === sizeName);
+            if (idx < 0) continue;
+            const avail = sizes[idx].stock !== undefined ? sizes[idx].stock : (data.stock ?? 0);
+            const nextStock = avail - delta;
+            if (nextStock < 0) throw new Error(`Not enough stock for "${sizeName}"`);
+            sizes[idx] = { ...sizes[idx], stock: nextStock };
+          }
+          const total = sizes.reduce((acc, s) => acc + (s.stock ?? 0), 0);
+          batch.update(itemRef, { sizes, stock: total });
+        } else {
+          const totalDelta = [...sizeMap.values()].reduce((a, b) => a + b, 0);
+          const nextStock = (data.stock ?? 0) - totalDelta;
+          if (nextStock < 0) throw new Error("Not enough stock");
+          batch.update(itemRef, { stock: nextStock });
+        }
+      }
+      batch.update(doc(db, "sessions", session.id), { items: nextItems });
+      await batch.commit();
+      toast.success("Bill updated");
+      setBillSession(null);
+      setBillItemTarget(null);
+    } catch (e) {
+      toast.error(`Could not update bill: ${e.message || "Unknown error"}`);
+    }
+  };
+  const billDeltaForItem = (itemId) => {
+    let delta = 0;
+    billOriginalItems.forEach((i) => { if (i.itemId === itemId) delta -= i.qty; });
+    billSession?.items?.forEach((i) => { if (i.itemId === itemId) delta += i.qty; });
+    return delta;
+  };
+  const effectiveStock = (m, sizeName) => {
+    if (!m) return 0;
+    if (m.hasSizes && sizeName) {
+      const size = m.sizes.find((s) => s.name === sizeName);
+      if (!size) return 0;
+      const base = size.stock !== undefined ? size.stock : (m.stock ?? 0);
+      const key = `${m.id}__${sizeName}`;
+      const oldQty = billOriginalItems.find((o) => billKey(o) === key)?.qty ?? 0;
+      const newQty = billSession?.items?.find((o) => billKey(o) === key)?.qty ?? 0;
+      return base - (newQty - oldQty);
+    }
+    return (m.stock ?? 0) - billDeltaForItem(m.id);
+  };
+  const canAddMore = (itemId, sizeName) => {
+    const m = menu.find((mm) => mm.id === itemId);
+    return effectiveStock(m, sizeName) > 0;
   };
   const [editTimerSession, setEditTimerSession] = useState(null);
   const [editDuration, setEditDuration] = useState("");
@@ -371,7 +477,7 @@ export default function DevicesPage() {
       now={now}
       alarming={alarmSession === session.id}
       onDismissAlarm={dismissAlarm}
-      onAddItems={() => setBillSession(session)}
+      onAddItems={() => openBillDialog(session)}
       onCheckout={() => setCheckoutSession(session)}
       onEditTimer={() => openEditTimer(session)}
       onCancel={(s) => setCancelSession(s)}
@@ -608,9 +714,12 @@ export default function DevicesPage() {
       {
     /* Add-to-session dialog — with size picker */
   }
-      <Dialog open={!!billSession} onOpenChange={() => {
-    setBillSession(null);
-    setBillItemTarget(null);
+      <Dialog open={!!billSession} onOpenChange={(open) => {
+    if (!open) {
+      saveBillItems();
+    } else {
+      setBillItemTarget(null);
+    }
   }}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
@@ -632,10 +741,11 @@ export default function DevicesPage() {
                     {billItemTarget.sizes.map((s) => <button
     key={s.name}
     type="button"
+    disabled={!canAddMore(billItemTarget.id, s.name)}
     onClick={() => {
       billSession && addItemToSession(billSession, billItemTarget, s.name);
     }}
-    className="rounded-lg border border-border px-2 py-2 text-xs font-semibold transition-colors hover:bg-muted"
+    className="rounded-lg border border-border px-2 py-2 text-xs font-semibold transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
   >
                         {s.name} ({fmtMoney(s.sellingPrice)})
                       </button>)}
@@ -654,18 +764,18 @@ export default function DevicesPage() {
                     <Button
     variant="outline"
     size="icon"
-    onClick={() => setBillItemQty(Math.min(billItemTarget?.stock ?? 1, billItemQty + 1))}
+                    onClick={() => setBillItemQty(Math.max(1, Math.min(effectiveStock(billItemTarget), billItemQty + 1)))}
   >
                       +
                     </Button>
                   </div>
                   <p className="text-center text-xs text-muted-foreground">
-                    {fmtMoney(billItemTarget.sellingPrice)} each · {billItemTarget.stock} in stock
+                    {fmtMoney(billItemTarget.sellingPrice)} each · {effectiveStock(billItemTarget)} in stock
                   </p>
                   <Button
     className="w-full"
     onClick={() => billSession && addItemToSession(billSession, billItemTarget, null)}
-    disabled={billItemTarget.stock === 0}
+    disabled={!canAddMore(billItemTarget.id, null)}
   >
                     Add {billItemQty}× {billItemTarget.name}
                   </Button>
@@ -679,13 +789,13 @@ export default function DevicesPage() {
                     <p className="font-medium">{m.name}</p>
                     <p className="text-xs text-muted-foreground">
                       {m.hasSizes && m.sizes.length > 0 ? `Sizes: ${m.sizes.map((s) => `${s.name} ${fmtMoney(s.sellingPrice)}`).join(", ")}` : fmtMoney(m.sellingPrice)}
-                      {" \xB7 "}{m.stock} left
+                      {" \xB7 "}{effectiveStock(m)} left
                     </p>
                   </div>
                   <Button
     size="sm"
     variant="outline"
-    disabled={m.stock === 0}
+    disabled={!canAddMore(m.id, null)}
     onClick={() => {
       if (m.hasSizes && m.sizes.length > 0) {
         setBillItemTarget(m);
@@ -702,10 +812,37 @@ export default function DevicesPage() {
                   The menu is empty. Add items from the Menu tab first.
                 </p>}
             </div>}
-          {billSession && billSession.items.length > 0 && <p className="text-xs text-muted-foreground">
-              On bill:{" "}
-              {billSession.items.map((i) => `${i.qty}\xD7 ${i.name}`).join(", ")}
-            </p>}
+          {billSession && billSession.items.length > 0 && <div className="space-y-1.5 border-t border-border pt-2">
+              <p className="text-xs font-medium text-muted-foreground">On bill</p>
+              {billSession.items.map((i) => <div
+    key={`${i.itemId}-${i.sizeName}`}
+    className="flex items-center justify-between gap-2 text-sm"
+  >
+                  <span className="min-w-0 flex-1 truncate font-medium">
+                    {i.qty}× {i.name}
+                  </span>
+                  <span className="text-muted-foreground">{fmtMoney(i.sellingPrice * i.qty)}</span>
+                  <div className="flex items-center gap-1">
+                    <Button
+      variant="outline"
+      size="icon"
+      className="h-6 w-6"
+      onClick={() => changeSessionItemQty(billSession, i, -1)}
+    >
+                      <Minus className="h-3 w-3" />
+                    </Button>
+                    <Button
+      variant="outline"
+      size="icon"
+      className="h-6 w-6"
+      disabled={!canAddMore(i.itemId, i.sizeName)}
+      onClick={() => changeSessionItemQty(billSession, i, 1)}
+    >
+                      <Plus className="h-3 w-3" />
+                    </Button>
+                  </div>
+                </div>)}
+            </div>}
         </DialogContent>
       </Dialog>
 

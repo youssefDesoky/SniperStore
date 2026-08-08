@@ -1,7 +1,7 @@
 import { fmtClock, fmtMoney, fmtTime } from "@/utils/format";
 import { Button } from "@/components/ui/button";
 import {
-  ShoppingCart,
+  UtensilsCrossed,
   BellOff,
   Pencil,
   X,
@@ -56,7 +56,7 @@ export default function ActiveSessionBody({
 
       {!readOnly && <div className="grid grid-cols-2 gap-2">
         {!overtime && <Button variant="outline" size="sm" onClick={onAddItems}>
-          <ShoppingCart className="mr-1 h-3.5 w-3.5" /> Add items
+          <UtensilsCrossed className="mr-1 h-3.5 w-3.5" /> Menu
         </Button>}
         {isCountdown && !overtime && <Button variant="outline" size="sm" onClick={onEditTimer}>
             <Pencil className="mr-1 h-3.5 w-3.5" /> Timer

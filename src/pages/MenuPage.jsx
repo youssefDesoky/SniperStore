@@ -43,9 +43,39 @@ const emptyForm = {
   stock: "",
   hasSizes: false,
   sizes: [
-    { name: "", sellingPrice: "", purchasePrice: "", additionalCosts: "" },
-    { name: "", sellingPrice: "", purchasePrice: "", additionalCosts: "" }
+    { name: "", sellingPrice: "", purchasePrice: "", additionalCosts: "", stock: "" },
+    { name: "", sellingPrice: "", purchasePrice: "", additionalCosts: "", stock: "" }
   ]
+};
+const availableStock = (item, sizeName) => {
+  if (item?.hasSizes && sizeName) {
+    const size = item.sizes.find((s) => s.name === sizeName);
+    if (size) return size.stock !== undefined ? size.stock : (item.stock ?? 0);
+    return 0;
+  }
+  return item?.stock ?? 0;
+};
+const totalItemStock = (item) => {
+  if (!item) return 0;
+  if (item.hasSizes && item.sizes?.length) {
+    return item.sizes.reduce((acc, s) => acc + availableStock(item, s.name), 0);
+  }
+  return item.stock ?? 0;
+};
+const stockUpdateFor = (docData, hasSizes, sizeName, qty, isReturn) => {
+  const delta = isReturn ? qty : -qty;
+  if (hasSizes && sizeName) {
+    const sizes = (docData.sizes ?? []).map((s) => ({ ...s }));
+    const idx = sizes.findIndex((s) => s.name === sizeName);
+    const avail = idx >= 0 ? (sizes[idx].stock !== undefined ? sizes[idx].stock : (docData.stock ?? 0)) : 0;
+    if (!isReturn && avail < qty) throw new Error("Not enough stock.");
+    if (idx >= 0) sizes[idx] = { ...sizes[idx], stock: Math.max(0, avail + delta) };
+    const total = sizes.reduce((acc, s) => acc + (s.stock ?? 0), 0);
+    return { sizes, stock: total };
+  }
+  const avail = docData.stock ?? 0;
+  if (!isReturn && avail < qty) throw new Error("Not enough stock.");
+  return { stock: Math.max(0, avail + delta) };
 };
 export default function MenuPage() {
   const { data: items, loading: itemsLoading } = useCollection("menuItems");
@@ -92,10 +122,11 @@ export default function MenuPage() {
         name: s.name,
         sellingPrice: String(s.sellingPrice),
         purchasePrice: String(s.purchasePrice),
-        additionalCosts: String(s.additionalCosts)
+        additionalCosts: String(s.additionalCosts),
+        stock: String(s.stock ?? item.stock ?? "")
       })) : [
-        { name: "", sellingPrice: "", purchasePrice: "", additionalCosts: "" },
-        { name: "", sellingPrice: "", purchasePrice: "", additionalCosts: "" }
+        { name: "", sellingPrice: "", purchasePrice: "", additionalCosts: "", stock: "" },
+        { name: "", sellingPrice: "", purchasePrice: "", additionalCosts: "", stock: "" }
       ]
     });
     setFormOpen(true);
@@ -116,15 +147,17 @@ export default function MenuPage() {
       name: s.name.trim(),
       sellingPrice: Number(s.sellingPrice) || 0,
       purchasePrice: Number(s.purchasePrice) || 0,
-      additionalCosts: Number(s.additionalCosts) || 0
+      additionalCosts: Number(s.additionalCosts) || 0,
+      stock: Math.max(0, Math.floor(Number(s.stock) || 0))
     })) : [];
+    const totalSizeStock = sizes.reduce((acc, s) => acc + s.stock, 0);
     const payload = {
       name: form.name.trim(),
       category: form.category.trim() || "General",
       purchasePrice: Number(form.purchasePrice) || 0,
       additionalCosts: Number(form.additionalCosts) || 0,
       sellingPrice: Number(form.sellingPrice) || 0,
-      stock: Math.max(0, Math.floor(Number(form.stock) || 0)),
+      stock: form.hasSizes ? totalSizeStock : Math.max(0, Math.floor(Number(form.stock) || 0)),
       hasSizes: form.hasSizes,
       sizes
     };
@@ -206,67 +239,86 @@ export default function MenuPage() {
   };
   const directSale = async () => {
     if (!db || !saleItem || !isOpen) return;
-    const qty = Math.max(1, Math.min(saleQty, saleItem.stock));
+    if (saleItem.hasSizes && !saleSize) {
+      toast.error("Choose a size first");
+      return;
+    }
+    const qty = Math.max(1, Math.min(saleQty, availableStock(saleItem, saleSize) || 1));
     const pricing = resolvePricing(saleItem, saleSize);
-    await runTransaction(db, async (tx) => {
-      const ref = doc(db, "menuItems", saleItem.id);
-      const snap = await tx.get(ref);
-      const current = snap.data()?.stock ?? 0;
-      if (current < qty) throw new Error("Not enough stock.");
-      tx.update(ref, { stock: current - qty });
-      tx.set(doc(collection(db, "sales")), {
-        itemId: saleItem.id,
-        name: saleItem.name,
-        sizeName: saleSize,
-        qty,
-        sellingPrice: pricing.sellingPrice,
-        purchasePrice: pricing.purchasePrice,
-        additionalCosts: pricing.additionalCosts,
-        shiftId: dateId(),
-        soldAt: Date.now(),
-        returned: false
+    try {
+      await runTransaction(db, async (tx) => {
+        const ref = doc(db, "menuItems", saleItem.id);
+        const snap = await tx.get(ref);
+        tx.update(ref, stockUpdateFor(snap.data() ?? {}, saleItem.hasSizes, saleSize, qty, false));
+        tx.set(doc(collection(db, "sales")), {
+          itemId: saleItem.id,
+          name: saleItem.name,
+          sizeName: saleSize,
+          qty,
+          sellingPrice: pricing.sellingPrice,
+          purchasePrice: pricing.purchasePrice,
+          additionalCosts: pricing.additionalCosts,
+          shiftId: dateId(),
+          soldAt: Date.now(),
+          returned: false
+        });
       });
-    });
+    } catch (e) {
+      console.error("[MenuPage] Sale failed:", e);
+      toast.error(e.message || "Sale failed");
+      return;
+    }
     setSaleItem(null);
     setSaleSize(null);
     setSaleQty(1);
   };
   const directSaleAtCost = async () => {
     if (!db || !saleItem || !isOpen) return;
-    const qty = Math.max(1, Math.min(saleQty, saleItem.stock));
+    if (saleItem.hasSizes && !saleSize) {
+      toast.error("Choose a size first");
+      return;
+    }
+    const qty = Math.max(1, Math.min(saleQty, availableStock(saleItem, saleSize) || 1));
     const pricing = resolvePricing(saleItem, saleSize);
     const costPrice = pricing.purchasePrice + pricing.additionalCosts;
-    await runTransaction(db, async (tx) => {
-      const ref = doc(db, "menuItems", saleItem.id);
-      const snap = await tx.get(ref);
-      const current = snap.data()?.stock ?? 0;
-      if (current < qty) throw new Error("Not enough stock.");
-      tx.update(ref, { stock: current - qty });
-      tx.set(doc(collection(db, "sales")), {
-        itemId: saleItem.id,
-        name: saleItem.name,
-        sizeName: saleSize,
-        qty,
-        sellingPrice: costPrice,
-        purchasePrice: pricing.purchasePrice,
-        additionalCosts: pricing.additionalCosts,
-        shiftId: dateId(),
-        soldAt: Date.now(),
-        returned: false
+    try {
+      await runTransaction(db, async (tx) => {
+        const ref = doc(db, "menuItems", saleItem.id);
+        const snap = await tx.get(ref);
+        tx.update(ref, stockUpdateFor(snap.data() ?? {}, saleItem.hasSizes, saleSize, qty, false));
+        tx.set(doc(collection(db, "sales")), {
+          itemId: saleItem.id,
+          name: saleItem.name,
+          sizeName: saleSize,
+          qty,
+          sellingPrice: costPrice,
+          purchasePrice: pricing.purchasePrice,
+          additionalCosts: pricing.additionalCosts,
+          shiftId: dateId(),
+          soldAt: Date.now(),
+          returned: false
+        });
       });
-    });
+    } catch (e) {
+      console.error("[MenuPage] Sale failed:", e);
+      toast.error(e.message || "Sale failed");
+      return;
+    }
     setSaleItem(null);
     setSaleSize(null);
     setSaleQty(1);
   };
   const returnAtSale = async () => {
     if (!db || !returnItem || !isOpen) return;
+    if (returnItem.hasSizes && !returnSize) {
+      toast.error("Choose a size first");
+      return;
+    }
     const pricing = resolvePricing(returnItem, returnSize);
     await runTransaction(db, async (tx) => {
       const ref = doc(db, "menuItems", returnItem.id);
       const snap = await tx.get(ref);
-      const current = snap.data()?.stock ?? 0;
-      tx.update(ref, { stock: current + returnQty });
+      tx.update(ref, stockUpdateFor(snap.data() ?? {}, returnItem.hasSizes, returnSize, returnQty, true));
       tx.set(doc(collection(db, "sales")), {
         itemId: returnItem.id,
         name: returnItem.name,
@@ -287,13 +339,16 @@ export default function MenuPage() {
   };
   const returnAtCost = async () => {
     if (!db || !returnItem || !isOpen) return;
+    if (returnItem.hasSizes && !returnSize) {
+      toast.error("Choose a size first");
+      return;
+    }
     const pricing = resolvePricing(returnItem, returnSize);
     const costPrice = pricing.purchasePrice + pricing.additionalCosts;
     await runTransaction(db, async (tx) => {
       const ref = doc(db, "menuItems", returnItem.id);
       const snap = await tx.get(ref);
-      const current = snap.data()?.stock ?? 0;
-      tx.update(ref, { stock: current + returnQty });
+      tx.update(ref, stockUpdateFor(snap.data() ?? {}, returnItem.hasSizes, returnSize, returnQty, true));
       tx.set(doc(collection(db, "sales")), {
         itemId: returnItem.id,
         name: returnItem.name,
@@ -322,7 +377,7 @@ export default function MenuPage() {
       ...form,
       sizes: [
         ...form.sizes,
-        { name: "", sellingPrice: "", purchasePrice: "", additionalCosts: "" }
+        { name: "", sellingPrice: "", purchasePrice: "", additionalCosts: "", stock: "" }
       ]
     });
   };
@@ -383,8 +438,8 @@ export default function MenuPage() {
     key={s.name}
     className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px]"
   >
-                        {s.name}: {fmtMoney(s.sellingPrice)}
-                      </span>)}
+                    {s.name}: {fmtMoney(s.sellingPrice)} · {availableStock(item, s.name)} left
+                  </span>)}
                   </div> : <p className="text-xs text-muted-foreground">
                     {item.category} · Sell {fmtMoney(item.sellingPrice)} · Cost{" "}
                     {fmtMoney(item.purchasePrice + item.additionalCosts)}
@@ -394,10 +449,10 @@ export default function MenuPage() {
                     {fmtMoney(item.purchasePrice + item.additionalCosts)}
                   </p>}
                 <p
-    className={`mt-1 inline-flex items-center gap-1 text-xs ${item.stock > 0 ? "text-muted-foreground" : "text-destructive"}`}
+    className={`mt-1 inline-flex items-center gap-1 text-xs ${totalItemStock(item) > 0 ? "text-muted-foreground" : "text-destructive"}`}
   >
                   <Package className="h-3 w-3" />
-                  {item.stock > 0 ? `${item.stock} in stock` : "Out of stock"}
+                  {totalItemStock(item) > 0 ? `${totalItemStock(item)} in stock` : "Out of stock"}
                 </p>
               </div>
               <div className="flex shrink-0 flex-col items-end gap-1.5">
@@ -405,7 +460,7 @@ export default function MenuPage() {
                   <Button
     size="sm"
     variant="default"
-    disabled={!isOpen || item.stock === 0}
+    disabled={!isOpen || totalItemStock(item) === 0}
     onClick={() => {
       setSaleItem(item);
       setSaleSize(null);
@@ -543,17 +598,6 @@ export default function MenuPage() {
                 </div>
               </div>}
 
-            {form.hasSizes && <div className="space-y-1">
-                <Label>Stock quantity</Label>
-                <Input
-    type="number"
-    min="0"
-    step="1"
-    value={form.stock}
-    onChange={(e) => setForm({ ...form, stock: e.target.value })}
-  />
-              </div>}
-
             <label className="flex items-center gap-2 text-sm">
               <Checkbox
     checked={form.hasSizes}
@@ -582,7 +626,7 @@ export default function MenuPage() {
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>}
                     </div>
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-2 gap-2">
                       <div className="space-y-1">
                         <Label className="text-[11px]">Buy price</Label>
                         <Input
@@ -611,6 +655,16 @@ export default function MenuPage() {
     step="0.01"
     value={size.sellingPrice}
     onChange={(e) => updateSize(i, "sellingPrice", e.target.value)}
+  />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-[11px]">Stock</Label>
+                        <Input
+    type="number"
+    min="0"
+    step="1"
+    value={size.stock}
+    onChange={(e) => updateSize(i, "stock", e.target.value)}
   />
                       </div>
                     </div>
@@ -672,11 +726,15 @@ export default function MenuPage() {
               <Button
     variant="outline"
     size="icon"
-    onClick={() => setSaleQty(Math.min(saleItem?.stock ?? 1, saleQty + 1))}
+    onClick={() => setSaleQty(Math.min(availableStock(saleItem, saleSize) || 1, saleQty + 1))}
   >
                 +
               </Button>
             </div>
+            {saleItem?.hasSizes && <p className="text-center text-xs text-muted-foreground">
+                <Package className="mr-1 inline h-3 w-3" />
+                {availableStock(saleItem, saleSize)} in stock
+              </p>}
             <div className="space-y-1.5">
               <p className="text-center text-sm text-muted-foreground">
                 Sell price:{" "}
