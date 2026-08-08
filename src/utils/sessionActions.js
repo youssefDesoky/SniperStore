@@ -1,4 +1,4 @@
-import { doc, getDoc, runTransaction, updateDoc } from "firebase/firestore";
+import { doc, getDoc, updateDoc, writeBatch } from "firebase/firestore";
 import { db } from "@/config/firebase";
 import { round2 } from "@/utils/format";
 import { cancelAlarm } from "@/utils/alarm/native";
@@ -57,16 +57,27 @@ export async function cancelSession(sessionId) {
     cleanup(sessionId);
     return;
   }
-  await runTransaction(db, async (tx) => {
-    for (const item of s.items) {
-      const itemRef = doc(db, "menuItems", item.itemId);
-      const is = await tx.get(itemRef);
-      if (is.exists()) {
-        tx.update(itemRef, { stock: (is.data()?.stock ?? 0) + item.qty });
-      }
+  const batch = writeBatch(db);
+  for (const item of s.items) {
+    const itemRef = doc(db, "menuItems", item.itemId);
+    const is = await getDoc(itemRef);
+    if (!is.exists()) continue;
+    const data = is.data() ?? {};
+    const hasSizes = !!data.hasSizes && Array.isArray(data.sizes);
+    if (hasSizes && item.sizeName) {
+      const sizes = (data.sizes ?? []).map((x) => ({ ...x }));
+      const idx = sizes.findIndex((x) => x.name === item.sizeName);
+      if (idx < 0) continue;
+      const avail = sizes[idx].stock !== undefined ? sizes[idx].stock : (data.stock ?? 0);
+      sizes[idx] = { ...sizes[idx], stock: Math.max(0, avail + item.qty) };
+      const total = sizes.reduce((acc, x) => acc + (x.stock ?? 0), 0);
+      batch.update(itemRef, { sizes, stock: total });
+    } else {
+      batch.update(itemRef, { stock: Math.max(0, (data.stock ?? 0) + item.qty) });
     }
-    tx.delete(doc(db, "sessions", sessionId));
-  });
+  }
+  batch.delete(doc(db, "sessions", sessionId));
+  await batch.commit();
   await updateDoc(doc(db, "devices", s.deviceId), { status: "available" }).catch(() => {});
   cleanup(sessionId);
 }

@@ -388,9 +388,13 @@ export default function DevicesPage() {
   const confirmCancelSession = async () => {
     if (!db || !cancelSession) return;
     const s = cancelSession;
-    await cancelSessionAction(s.id);
-    if (alarmSession === s.id) dismissAlarm();
-    setCancelSession(null);
+    try {
+      await cancelSessionAction(s.id);
+      if (alarmSession === s.id) dismissAlarm();
+      setCancelSession(null);
+    } catch (e) {
+      toast.error(`Could not cancel session: ${e.message || "Unknown error"}`);
+    }
   };
   const sessionFor = (deviceId) => activeSessions.find((s) => s.deviceId === deviceId);
   const gridRef = useRef(null);
